@@ -22,8 +22,8 @@ public record QuitarItensInputDto(
 );
 
 public record QuitarItensResultDto(
-    int ItensQuitados,
-    decimal ValorTotalSelecionado,
+    int VendasFechadas,
+    decimal ValorTotalDasVendas,
     decimal ValorPago,
     decimal ValorRestante,
     int? NovoMovimentoId

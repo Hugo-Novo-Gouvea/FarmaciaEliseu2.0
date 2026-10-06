@@ -1,8 +1,12 @@
-// Vírgula separando reais de centavos, sem separador de milhar.
+// Formato brasileiro completo: ponto no milhar e vírgula nos centavos
+// (30000 -> "R$ 30.000,00"). É o mesmo formato que o cupom impresso já usa.
 export const formatMoney = (value: number | string | null | undefined) =>
   value === null || value === undefined || value === ''
     ? ''
-    : `R$ ${Number(value).toFixed(2).replace('.', ',')}`
+    : `R$ ${Number(value).toLocaleString('pt-BR', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`
 
 export const formatDateTime = (value: string | null | undefined) =>
   value ? new Date(value).toLocaleString('pt-BR') : ''

@@ -12,7 +12,7 @@ public static class MovimentoMapper
     public static ItemMovimentoDto ToItemDto(ItemPorMovimento i) => new(
         i.IpmId, i.ProdutosDescricao, i.ProdutosCodigoProduto, i.Quantidade,
         i.PrecoUnitarioDiaVenda, i.PrecoTotalDiaVenda, i.PrecoUnitarioAtual,
-        i.PrecoTotalAtual, i.DataPagamentoItem);
+        i.PrecoTotalAtual);
 
     public static MovimentoDetalheDto ToDetalheDto(Movimento m, IEnumerable<ItemPorMovimento> itens) => new(
         m.MovimentosId, m.CodigoMovimento, m.ClientesNome, m.FuncionariosNome,

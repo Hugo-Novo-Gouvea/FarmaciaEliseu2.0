@@ -110,8 +110,7 @@ public class VendasController : ControllerBase
                 PrecoUnitarioAtual = item.PrecoUnitario,
                 PrecoTotalAtual = precoTotal,
                 DataCadastro = agora,
-                Deletado = false,
-                DataPagamentoItem = null
+                Deletado = false
             };
         }).ToList();
 

@@ -23,10 +23,11 @@ public class ItensReceberController : ControllerBase
         _context = context;
     }
 
-    // Item ainda em aberto = nao quitado individualmente (data_pagamento_item
-    // nulo) E a venda a que pertence tambem ainda esta em aberto (data_pagamento
-    // nula) — se a venda inteira ja foi paga pelo Contas a Receber "clássico",
-    // os itens dela nao aparecem mais aqui.
+    // Item em aberto = item de uma venda que ainda nao foi paga. O banco da
+    // farmacia nao guarda pagamento por item (nao existe coluna para isso), e o
+    // sistema antigo sempre trabalhou assim: quem e pago ou nao e a VENDA. Os
+    // itens aqui servem para o operador enxergar o que compoe a divida e
+    // escolher quanto o cliente esta pagando.
     [HttpGet]
     public async Task<ActionResult<PagedResult<ItemPendenteDto>>> GetAll(
         [FromQuery] int page = 1,
@@ -40,7 +41,7 @@ public class ItensReceberController : ControllerBase
         var query =
             (from item in _context.ItensPorMovimento
              join mov in _context.Movimentos on item.MovimentosId equals mov.MovimentosId
-             where item.DataPagamentoItem == null && mov.DataPagamento == null
+             where mov.DataPagamento == null
              select new { item, mov }).AsNoTracking();
 
         if (clientesId is not null)
@@ -71,12 +72,16 @@ public class ItensReceberController : ControllerBase
         return Ok(new PagedResult<ItemPendenteDto>(itens, totalCount));
     }
 
-    // Assim como em MarcarComoPago, a "reivindicação" dos itens (primeiro
-    // passo abaixo) é uma operação atômica no banco com WHERE
-    // data_pagamento_item IS NULL: se duas pessoas selecionarem os mesmos
-    // itens e clicarem em Abater/Resto de Conta ao mesmo tempo, só a
-    // primeira consegue reivindicar todos — a segunda recebe um conflito
-    // claro em vez de duplicar a quitação ou criar dois "resto de conta".
+    // Baixa no nivel da VENDA, que e a unica granularidade que o banco da
+    // farmacia suporta (nao existe coluna de pagamento por item). O fluxo e o
+    // mesmo que o sistema antigo sempre usou, e que ja deixou mais de 4 mil
+    // lancamentos no banco:
+    //   1. as vendas dos itens selecionados sao fechadas;
+    //   2. o que sobrou delas (o que o cliente nao pagou agora) vira uma venda
+    //      nova em aberto com um item "RESTO DE CONTA".
+    // O fechamento das vendas e atomico (WHERE data_pagamento IS NULL): se duas
+    // pessoas fizerem a baixa das mesmas vendas ao mesmo tempo, so a primeira
+    // passa; a segunda recebe conflito em vez de gerar dois "resto de conta".
     [HttpPost("quitar")]
     public async Task<ActionResult<QuitarItensResultDto>> Quitar(QuitarItensInputDto dto)
     {
@@ -95,26 +100,20 @@ public class ItensReceberController : ControllerBase
 
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var itensReivindicados = await _context.ItensPorMovimento
-            .Where(i => idsUnicos.Contains(i.IpmId) && i.DataPagamentoItem == null)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(i => i.DataPagamentoItem, agora));
-
-        if (itensReivindicados != idsUnicos.Count)
-        {
-            await transaction.RollbackAsync();
-            return Conflict(
-                "Algum item selecionado não foi encontrado ou já foi quitado (talvez por outra pessoa agora mesmo). Atualize a lista e tente novamente.");
-        }
-
-        var itens = await _context.ItensPorMovimento
+        var itensSelecionados = await _context.ItensPorMovimento
             .AsNoTracking()
             .Where(i => idsUnicos.Contains(i.IpmId))
             .ToListAsync();
 
-        var movimentosIds = itens.Select(i => i.MovimentosId!.Value).Distinct().ToList();
-        // Estes SIM ficam rastreados: são alterados mais abaixo (fecham o
-        // movimento quando todos os itens dele foram quitados) e salvos.
+        if (itensSelecionados.Count != idsUnicos.Count)
+        {
+            await transaction.RollbackAsync();
+            return Conflict("Algum item selecionado não foi encontrado. Atualize a lista e tente novamente.");
+        }
+
+        var movimentosIds = itensSelecionados.Select(i => i.MovimentosId!.Value).Distinct().ToList();
         var movimentos = await _context.Movimentos
+            .AsNoTracking()
             .Where(m => movimentosIds.Contains(m.MovimentosId))
             .ToListAsync();
 
@@ -125,14 +124,27 @@ public class ItensReceberController : ControllerBase
             return BadRequest("Os itens selecionados pertencem a clientes diferentes.");
         }
 
-        var valorTotalSelecionado = itens.Sum(i => i.PrecoTotalDiaVenda ?? 0);
-        if (dto.ValorPago > valorTotalSelecionado)
+        if (movimentos.Any(m => m.DataPagamento != null))
         {
             await transaction.RollbackAsync();
-            return BadRequest("O valor pago não pode ser maior que o total dos itens selecionados.");
+            return Conflict("Alguma das vendas selecionadas já foi paga. Atualize a lista e tente novamente.");
         }
 
-        var valorRestante = valorTotalSelecionado - dto.ValorPago;
+        // O que entra na baixa e o valor INTEIRO das vendas envolvidas, nao so
+        // dos itens marcados: a venda fecha por completo e a diferenca e
+        // carregada como resto de conta.
+        var valorTotalDasVendas = await _context.ItensPorMovimento
+            .AsNoTracking()
+            .Where(i => movimentosIds.Contains(i.MovimentosId!.Value))
+            .SumAsync(i => (decimal?)i.PrecoTotalDiaVenda) ?? 0;
+
+        if (dto.ValorPago > valorTotalDasVendas)
+        {
+            await transaction.RollbackAsync();
+            return BadRequest("O valor pago não pode ser maior que o total das vendas envolvidas.");
+        }
+
+        var valorRestante = valorTotalDasVendas - dto.ValorPago;
 
         Funcionario? funcionario = null;
         if (valorRestante > 0)
@@ -149,6 +161,22 @@ public class ItensReceberController : ControllerBase
                 await transaction.RollbackAsync();
                 return BadRequest("Funcionário não encontrado.");
             }
+        }
+
+        // Fecha as vendas envolvidas. O WHERE data_pagamento == null garante que
+        // so passa quem chegou primeiro.
+        var vendasFechadas = await _context.Movimentos
+            .Where(m => movimentosIds.Contains(m.MovimentosId) && m.DataPagamento == null)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(m => m.DataPagamento, agora)
+                .SetProperty(m => m.ValorPago, m => m.ValorTotal)
+                .SetProperty(m => m.DataUltimoRegistro, agora));
+
+        if (vendasFechadas != movimentosIds.Count)
+        {
+            await transaction.RollbackAsync();
+            return Conflict(
+                "Alguma das vendas foi paga por outra pessoa agora mesmo. Atualize a lista e tente novamente.");
         }
 
         int? novoMovimentoId = null;
@@ -191,36 +219,16 @@ public class ItensReceberController : ControllerBase
                 PrecoUnitarioAtual = valorRestante,
                 PrecoTotalAtual = valorRestante,
                 DataCadastro = agora,
-                Deletado = false,
-                DataPagamentoItem = null
+                Deletado = false
             });
 
             novoMovimentoId = novoMovimento.MovimentosId;
-        }
-
-        // Fecha automaticamente, no nivel do movimento, qualquer venda cujos
-        // itens (nao excluidos) estejam TODOS quitados agora — mantem o Contas
-        // a Receber "clássico" (por movimento) consistente com a quitação por item.
-        foreach (var movimentoId in movimentosIds)
-        {
-            var itensDoMovimento = await _context.ItensPorMovimento
-                .AsNoTracking()
-                .Where(i => i.MovimentosId == movimentoId)
-                .ToListAsync();
-
-            if (itensDoMovimento.Count > 0 && itensDoMovimento.All(i => i.DataPagamentoItem != null))
-            {
-                var movimento = movimentos.First(m => m.MovimentosId == movimentoId);
-                movimento.DataPagamento = agora;
-                movimento.ValorPago = movimento.ValorTotal;
-                movimento.DataUltimoRegistro = agora;
-            }
         }
 
         await _context.SaveChangesAsync();
         await transaction.CommitAsync();
 
         return Ok(new QuitarItensResultDto(
-            itens.Count, valorTotalSelecionado, dto.ValorPago, Math.Max(valorRestante, 0), novoMovimentoId));
+            vendasFechadas, valorTotalDasVendas, dto.ValorPago, Math.Max(valorRestante, 0), novoMovimentoId));
     }
 }

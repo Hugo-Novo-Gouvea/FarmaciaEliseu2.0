@@ -155,8 +155,10 @@ public class CupomService
             var valorTotal = venda.ValorTotal ?? 0;
             var descontoTotal = venda.DescontoTotal ?? 0;
 
-            // Se for Fiado, escondemos também o subtotal e o total numérico
-            if (!isFiado && descontoTotal > 0)
+            // O desconto sempre aparece quando existe, inclusive no fiado: o
+            // cliente precisa ver o abatimento que foi dado. Só o TOTAL fica
+            // como APRAZO no fiado.
+            if (descontoTotal > 0)
             {
                 parts.Add(Encoding.ASCII.GetBytes(Line(RightLine("SUBTOTAL: " + Money(valorTotal + descontoTotal)))));
                 parts.Add(Encoding.ASCII.GetBytes(Line(RightLine("DESCONTO: -" + Money(descontoTotal)))));

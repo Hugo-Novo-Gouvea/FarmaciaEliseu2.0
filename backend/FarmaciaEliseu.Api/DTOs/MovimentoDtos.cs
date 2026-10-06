@@ -20,8 +20,7 @@ public record ItemMovimentoDto(
     decimal? PrecoUnitarioDiaVenda,
     decimal? PrecoTotalDiaVenda,
     decimal? PrecoUnitarioAtual,
-    decimal? PrecoTotalAtual,
-    DateTime? DataPagamentoItem
+    decimal? PrecoTotalAtual
 );
 
 public record MovimentoDetalheDto(

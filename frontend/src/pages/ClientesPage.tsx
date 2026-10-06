@@ -49,7 +49,7 @@ export function ClientesPage() {
       api={clientesApi}
       emptyInput={emptyInput}
       toInput={toInput}
-      searchKey="nome"
+      searchKeys={['nome']}
     />
   )
 }

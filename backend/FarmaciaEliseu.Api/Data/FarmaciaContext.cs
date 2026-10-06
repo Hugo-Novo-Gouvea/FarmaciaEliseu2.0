@@ -109,7 +109,6 @@ public class FarmaciaContext : DbContext
             entity.Property(i => i.PrecoTotalAtual).HasColumnName("preco_total_atual").HasColumnType("numeric(19,4)");
             entity.Property(i => i.DataCadastro).HasColumnName("data_cadastro").HasColumnType("timestamp(0) without time zone");
             entity.Property(i => i.Deletado).HasColumnName("deletado");
-            entity.Property(i => i.DataPagamentoItem).HasColumnName("data_pagamento_item").HasColumnType("timestamp(0) without time zone");
             entity.HasQueryFilter(i => !i.Deletado);
         });
     }

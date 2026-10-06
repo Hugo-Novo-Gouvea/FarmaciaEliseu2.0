@@ -30,7 +30,7 @@ export function FuncionariosPage() {
       api={funcionariosApi}
       emptyInput={emptyInput}
       toInput={toInput}
-      searchKey="nome"
+      searchKeys={['nome']}
     />
   )
 }

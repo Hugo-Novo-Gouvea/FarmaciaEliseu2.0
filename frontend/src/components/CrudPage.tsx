@@ -58,7 +58,7 @@ interface CrudPageProps<T, TInput> {
   api: CrudApi<T, TInput>
   emptyInput: TInput
   toInput: (item: T) => TInput
-  searchKey?: keyof T
+  searchKeys?: (keyof T)[]
 }
 
 export function CrudPage<T extends object, TInput extends object>({
@@ -69,7 +69,7 @@ export function CrudPage<T extends object, TInput extends object>({
   api,
   emptyInput,
   toInput,
-  searchKey,
+  searchKeys,
 }: CrudPageProps<T, TInput>) {
   const [items, setItems] = useState<T[]>([])
   const [loading, setLoading] = useState(true)
@@ -179,11 +179,15 @@ export function CrudPage<T extends object, TInput extends object>({
     return formatColuna ? formatColuna(valor as unknown as T[keyof T]) : String(valor)
   }
 
-  const filteredItems = searchKey
+  // Busca em vários campos: em Produtos, por exemplo, acha tanto pela
+  // descrição quanto pelo código de barras.
+  const filteredItems = searchKeys && searchKeys.length > 0
     ? items.filter((item) =>
-        String(item[searchKey] ?? '')
-          .toLowerCase()
-          .includes(search.toLowerCase()),
+        searchKeys.some((chave) =>
+          String(item[chave] ?? '')
+            .toLowerCase()
+            .includes(search.toLowerCase()),
+        ),
       )
     : items
 
@@ -193,7 +197,7 @@ export function CrudPage<T extends object, TInput extends object>({
     <Box>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, gap: 2, flexWrap: 'wrap' }}>
         <Typography variant="h5">{title}</Typography>
-        {searchKey && (
+        {searchKeys && searchKeys.length > 0 && (
           <TextField
             size="small"
             placeholder="Buscar..."

@@ -19,7 +19,6 @@ import {
   TableCell,
   TableContainer,
   TableHead,
-  TablePagination,
   TableRow,
   TextField,
   Typography,
@@ -34,6 +33,7 @@ import type { Cliente } from '../types/Cliente'
 import type { Funcionario } from '../types/Funcionario'
 import { formatDateTime, formatMoney } from '../utils/format'
 import { getErrorMessage } from '../utils/errors'
+import { perguntarEImprimir } from '../printing/perguntarEImprimir'
 
 export function ContasAReceberPage() {
   const [clientes, setClientes] = useState<Cliente[]>([])
@@ -44,8 +44,6 @@ export function ContasAReceberPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [sucesso, setSucesso] = useState<string | null>(null)
-  const [page, setPage] = useState(0)
-  const [rowsPerPage, setRowsPerPage] = useState(25)
 
   const [selecionados, setSelecionados] = useState<Set<number>>(new Set())
   const [processando, setProcessando] = useState(false)
@@ -67,8 +65,11 @@ export function ContasAReceberPage() {
       return
     }
     setLoading(true)
+    // Traz TODOS os itens em aberto do cliente de uma vez (o maior devedor do
+    // banco tem 133 itens, a média é 8). Sem paginação a conta do que vai virar
+    // resto de conta fica exata, em vez de depender do que está na página.
     itensReceberApi
-      .getAll({ page: page + 1, pageSize: rowsPerPage, clientesId: cliente.clientesId })
+      .getAll({ page: 1, pageSize: 200, clientesId: cliente.clientesId })
       .then((result) => {
         setItems(result.items)
         setTotalCount(result.totalCount)
@@ -81,14 +82,22 @@ export function ContasAReceberPage() {
   useEffect(() => {
     setSelecionados(new Set())
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cliente, page, rowsPerPage])
+  }, [cliente])
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(carregar, [cliente, page, rowsPerPage])
+  useEffect(carregar, [cliente])
 
   const itensSelecionados = items.filter((item) => selecionados.has(item.ipmId))
   const totalSelecionado = itensSelecionados.reduce((soma, item) => soma + (item.precoTotalDiaVenda ?? 0), 0)
   const totalDaPagina = items.reduce((soma, item) => soma + (item.precoTotalDiaVenda ?? 0), 0)
+
+  // A baixa acontece no nível da VENDA: escolher um item envolve a venda
+  // inteira dele, e o que não foi pago vira "Resto de Conta".
+  const vendasEnvolvidas = new Set(itensSelecionados.map((item) => item.movimentosId))
+  const totalDasVendas = items
+    .filter((item) => vendasEnvolvidas.has(item.movimentosId))
+    .reduce((soma, item) => soma + (item.precoTotalDiaVenda ?? 0), 0)
+  const viraRestoDeConta = Math.max(totalDasVendas - totalSelecionado, 0)
 
   const alternarSelecao = (item: ItemPendente) => {
     setSelecionados((prev) => {
@@ -108,21 +117,51 @@ export function ContasAReceberPage() {
     )
   }
 
+  // Depois da baixa, oferece o comprovante. Quando sobrou saldo, o documento
+  // que interessa ao cliente é o "Resto de Conta" (o que ele ainda deve);
+  // quando quitou tudo, é a própria venda que foi fechada.
+  const imprimirComprovante = async (novoMovimentoId: number | null, vendasFechadas: number[]) => {
+    const alvo = novoMovimentoId ?? vendasFechadas[0]
+    if (alvo) await perguntarEImprimir(alvo)
+  }
+
   const abaterSelecionados = async () => {
     if (selecionados.size === 0) return
-    const confirmado = window.confirm(
-      `Confirma a baixa de ${selecionados.size} item(ns) totalizando ${formatMoney(totalSelecionado)}?`,
-    )
-    if (!confirmado) return
+    // Marcar só alguns itens é um jeito válido de fazer pagamento parcial: o
+    // valor selecionado é o que o cliente paga e o resto vira "Resto de Conta".
+    // Só o funcionário é obrigatório nesse caso, porque nasce uma venda nova.
+    if (viraRestoDeConta > 0 && !funcionarioId) {
+      setError('Selecione o funcionário responsável (acima) — vai ser criada uma venda de "Resto de Conta".')
+      return
+    }
+
+    const resumo =
+      viraRestoDeConta > 0
+        ? `O cliente paga ${formatMoney(totalSelecionado)}.\n\n` +
+          `${vendasEnvolvidas.size} venda(s) envolvida(s), somando ${formatMoney(totalDasVendas)}.\n` +
+          `Elas serão fechadas e ${formatMoney(viraRestoDeConta)} virará uma venda nova de "Resto de Conta".\n\nConfirma?`
+        : `O cliente paga ${formatMoney(totalSelecionado)}, quitando ${vendasEnvolvidas.size} venda(s) por completo.\n\nConfirma?`
+
+    if (!window.confirm(resumo)) return
 
     setProcessando(true)
     try {
-      await itensReceberApi.quitar({ ipmIds: Array.from(selecionados), valorPago: totalSelecionado })
-      setSucesso(`${selecionados.size} item(ns) baixado(s) com sucesso.`)
+      const resultado = await itensReceberApi.quitar({
+        ipmIds: Array.from(selecionados),
+        valorPago: totalSelecionado,
+        funcionariosId: funcionarioId || null,
+      })
+      setSucesso(
+        resultado.novoMovimentoId
+          ? `${resultado.vendasFechadas} venda(s) fechada(s). Restante de ${formatMoney(resultado.valorRestante)} lançado como "Resto de Conta" (movimento #${resultado.novoMovimentoId}).`
+          : `${resultado.vendasFechadas} venda(s) quitada(s) com sucesso.`,
+      )
+      const vendasFechadasIds = Array.from(vendasEnvolvidas)
       setSelecionados(new Set())
       carregar()
+      await imprimirComprovante(resultado.novoMovimentoId, vendasFechadasIds)
     } catch (err) {
-      setError(getErrorMessage(err, 'Não foi possível dar baixa nos itens selecionados.'))
+      setError(getErrorMessage(err, 'Não foi possível dar baixa.'))
       carregar()
     } finally {
       setProcessando(false)
@@ -131,8 +170,9 @@ export function ContasAReceberPage() {
 
   const abrirRestoDeConta = () => {
     if (selecionados.size === 0) return
-    setFuncionarioId('')
-    setValorPagoInput('')
+    // Já vem com o valor dos itens marcados: normalmente é só ajustar para
+    // quanto o cliente entregou, em vez de digitar tudo do zero.
+    setValorPagoInput(totalSelecionado.toFixed(2))
     setRestoAberto(true)
   }
 
@@ -142,12 +182,12 @@ export function ContasAReceberPage() {
       setError('Informe quanto foi pago.')
       return
     }
-    if (valorPago > totalSelecionado) {
-      setError('O valor pago não pode ser maior que o total selecionado.')
+    if (valorPago > totalDasVendas) {
+      setError('O valor pago não pode ser maior que o total das vendas envolvidas.')
       return
     }
-    if (valorPago < totalSelecionado && !funcionarioId) {
-      setError('Selecione o funcionário responsável.')
+    if (valorPago < totalDasVendas && !funcionarioId) {
+      setError('Selecione o funcionário responsável pela venda de "Resto de Conta".')
       return
     }
 
@@ -159,14 +199,16 @@ export function ContasAReceberPage() {
         funcionariosId: funcionarioId || null,
       })
       setRestoAberto(false)
+      const vendasFechadasIds = Array.from(vendasEnvolvidas)
       setSelecionados(new Set())
       carregar()
+      await imprimirComprovante(resultado.novoMovimentoId, vendasFechadasIds)
       if (resultado.novoMovimentoId) {
         setSucesso(
-          `Itens baixados. Restante de ${formatMoney(resultado.valorRestante)} lançado como "Resto de Conta" (movimento #${resultado.novoMovimentoId}).`,
+          `${resultado.vendasFechadas} venda(s) fechada(s). Restante de ${formatMoney(resultado.valorRestante)} lançado como "Resto de Conta" (movimento #${resultado.novoMovimentoId}).`,
         )
       } else {
-        setSucesso('Itens baixados — valor pago cobriu o total selecionado.')
+        setSucesso(`${resultado.vendasFechadas} venda(s) quitada(s) — o valor pago cobriu tudo.`)
       }
     } catch (err) {
       setError(getErrorMessage(err, 'Não foi possível processar o resto de conta.'))
@@ -182,7 +224,8 @@ export function ContasAReceberPage() {
         Contas a Receber
       </Typography>
 
-      <Paper sx={{ p: 2, mb: 2 }}>
+      <Paper sx={{ p: 2, mb: 2, display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        <Box sx={{ flex: '2 1 320px', minWidth: 0 }}>
         <Typography variant="subtitle2" sx={{ mb: 1 }}>
           Cliente
         </Typography>
@@ -191,14 +234,36 @@ export function ContasAReceberPage() {
           getOptionLabel={(c) => c.nome ?? ''}
           isOptionEqualToValue={(a, b) => a.clientesId === b.clientesId}
           value={cliente}
-          onChange={(_, valor) => {
-            setCliente(valor)
-            setPage(0)
-          }}
+          onChange={(_, valor) => setCliente(valor)}
           renderInput={(params) => <TextField {...params} placeholder="Informe o nome do cliente..." />}
           size="small"
-          sx={{ maxWidth: 520 }}
         />
+        </Box>
+
+        {/* Fica aqui na tela (e não escondido num diálogo) porque toda baixa
+            que deixa saldo cria uma venda nova, e venda precisa de responsável.
+            Com ele preenchido, marcar alguns itens e clicar em Dar Baixa
+            resolve tudo de uma vez. */}
+        <Box sx={{ flex: '1 1 220px', minWidth: 0 }}>
+          <Typography variant="subtitle2" sx={{ mb: 1 }}>
+            Funcionário
+          </Typography>
+          <FormControl fullWidth size="small">
+            <InputLabel id="cr-funcionario-label">Funcionário</InputLabel>
+            <Select
+              labelId="cr-funcionario-label"
+              label="Funcionário"
+              value={funcionarioId}
+              onChange={(e) => setFuncionarioId(e.target.value as number)}
+            >
+              {funcionarios.map((f) => (
+                <MenuItem key={f.funcionariosId} value={f.funcionariosId}>
+                  {f.nome}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        </Box>
       </Paper>
 
       {error && (
@@ -223,7 +288,7 @@ export function ContasAReceberPage() {
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
             {loading
               ? 'Carregando itens em aberto...'
-              : `${totalCount} item(ns) em aberto · soma da página: ${formatMoney(totalDaPagina)}`}
+              : `${totalCount} item(ns) em aberto · total ${formatMoney(totalDaPagina)}`}
           </Typography>
 
           <TableContainer component={Paper}>
@@ -284,19 +349,6 @@ export function ContasAReceberPage() {
                 )}
               </TableBody>
             </Table>
-            <TablePagination
-              component="div"
-              count={totalCount}
-              page={page}
-              onPageChange={(_, newPage) => setPage(newPage)}
-              rowsPerPage={rowsPerPage}
-              onRowsPerPageChange={(e) => {
-                setRowsPerPage(Number(e.target.value))
-                setPage(0)
-              }}
-              rowsPerPageOptions={[10, 25, 50, 100]}
-              labelRowsPerPage="Linhas por página"
-            />
           </TableContainer>
 
           <Box
@@ -309,9 +361,18 @@ export function ContasAReceberPage() {
               flexWrap: 'wrap',
             }}
           >
-            <Typography variant="body2" color="text.secondary">
-              {selecionados.size} item(ns) selecionado(s)
-            </Typography>
+            <Box sx={{ mr: 'auto' }}>
+              <Typography variant="body2" color="text.secondary">
+                {selecionados.size} item(ns) selecionado(s)
+                {vendasEnvolvidas.size > 0 &&
+                  ` · ${vendasEnvolvidas.size} venda(s) envolvida(s), total ${formatMoney(totalDasVendas)}`}
+              </Typography>
+              {viraRestoDeConta > 0 && (
+                <Typography variant="body2" color="warning.main">
+                  {formatMoney(viraRestoDeConta)} vira uma venda nova de "Resto de Conta"
+                </Typography>
+              )}
+            </Box>
             <Typography variant="h6">Valor: {formatMoney(totalSelecionado)}</Typography>
             <Button
               variant="outlined"
@@ -336,8 +397,11 @@ export function ContasAReceberPage() {
       <Dialog open={restoAberto} onClose={() => setRestoAberto(false)} fullWidth maxWidth="xs">
         <DialogTitle>Resto de Conta</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
+          {/* O que será liquidado é o total das VENDAS envolvidas, não só dos
+              itens marcados — é sobre ele que o resto é calculado. */}
           <Typography variant="body2" color="text.secondary">
-            Total selecionado: <strong>{formatMoney(totalSelecionado)}</strong>
+            {vendasEnvolvidas.size} venda(s) envolvida(s), somando{' '}
+            <strong>{formatMoney(totalDasVendas)}</strong>
           </Typography>
           <TextField
             label="Quanto foi pago?"
@@ -362,10 +426,10 @@ export function ContasAReceberPage() {
               ))}
             </Select>
           </FormControl>
-          {Number(valorPagoInput) > 0 && Number(valorPagoInput) < totalSelecionado && (
+          {Number(valorPagoInput) > 0 && Number(valorPagoInput) < totalDasVendas && (
             <Typography variant="body2" color="text.secondary">
               Restante a lançar como "Resto de Conta":{' '}
-              <strong>{formatMoney(totalSelecionado - Number(valorPagoInput))}</strong>
+              <strong>{formatMoney(totalDasVendas - Number(valorPagoInput))}</strong>
             </Typography>
           )}
         </DialogContent>

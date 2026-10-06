@@ -18,8 +18,8 @@ export interface QuitarItensInput {
 }
 
 export interface QuitarItensResult {
-  itensQuitados: number
-  valorTotalSelecionado: number
+  vendasFechadas: number
+  valorTotalDasVendas: number
   valorPago: number
   valorRestante: number
   novoMovimentoId: number | null

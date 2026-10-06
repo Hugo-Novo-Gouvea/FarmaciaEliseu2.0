@@ -1051,3 +1051,398 @@ Conclusão: instalar e abrir o sistema não altera nem a estrutura nem os
 dados. Gravação só acontece quando uma pessoa faz uma ação (finalizar
 venda, marcar como pago, salvar cadastro) — e exclusão é sempre soft
 delete.
+
+
+================================================================
+FALHA NA 1a INSTALAÇÃO NO CLIENTE — causa e correções
+================================================================
+
+Contexto: servidor do cliente tem PostgreSQL 16 e três serviços do sistema
+antigo (FarmaciaAPI em C:\API, FarmaciaWeb em C:\WEB, EliseuPrintAgent em
+C:\servicoImpressoraCupomEliseu). Portas 5080 e 9123 estavam livres, nomes
+e pastas não colidem — o novo foi instalado sem parar o antigo. O
+instalador rodou até o fim mas terminou em "O servico subiu, mas nao
+respondeu", e o usuário relatou que o appsettings.Production.json não
+estava na pasta.
+
+Investigação (reproduzida aqui):
+ - Descartado: a criação do arquivo de configuração funciona (reproduzi os
+   passos 3 e 4 isolados — o arquivo é criado).
+ - Descartado: content root ao rodar de outro diretório. Rodei o exe a
+   partir de C:\Windows\System32 e o content root resolve certo, o
+   appsettings.Production.json é lido e a API responde 200.
+ - CONFIRMADO: senha com caractere especial quebra a string de conexão.
+   Com Password=abc;123 o app SOBE E ABRE A PORTA normalmente, e só na
+   primeira requisição estoura
+   "System.ArgumentException: Format of the initialization string does not
+   conform to specification". Isso explica exatamente o sintoma: serviço
+   "rodando" e API 500.
+
+Correções no instalar-servidor.ps1:
+ 1. Senha agora vai entre aspas simples na string de conexão, com escape
+    de aspa interna. Testado com Hugo456852@, abc;123, com=igual,
+    com'aspa e tudo;=@'junto — todos lidos corretamente pelo parser do
+    ADO.NET, e validado de ponta a ponta com o app real (HTTP 200).
+ 2. Passou a PERGUNTAR o nome do banco (antes estava fixo em
+    "FarmaciaEliseu") — no PostgreSQL o nome diferencia maiúsculas.
+ 3. TESTA a conexão com psql ANTES de criar qualquer serviço. Se falhar,
+    mostra o erro exato, lista os bancos existentes no servidor quando a
+    senha está certa, e deixa tentar de novo — sem ter alterado nada no
+    Windows.
+ 4. Confere com Test-Path que o arquivo de configuração existe de fato,
+    em vez de imprimir "OK" às cegas (foi o que gerou a contradição).
+ 5. Se mesmo assim o teste final falhar, agora ele roda o exe em segundo
+    plano numa porta separada, força uma chamada, captura a saída real e
+    TRADUZ a causa (senha errada / banco inexistente / caractere especial
+    / PostgreSQL parado), salvando tudo em
+    C:\FarmaciaEliseu\erro-diagnostico.txt.
+
+Pacote regerado com as correções (verificado que estão dentro do zip).
+
+AINDA NÃO TESTADO de verdade: criação do serviço do Windows, firewall e
+tarefa agendada — nenhuma instalação real foi feita nem aqui nem lá até
+o fim.
+
+Correção adicional (armadilha encontrada ao planejar a 2a tentativa): se o
+instalador rodasse por cima da instalação que falhou, ele REAPROVEITARIA o
+appsettings.Production.json quebrado ("Configuracao do banco ja existe -
+vou reaproveitar"), pulando a pergunta da senha e o teste novo — e
+falharia exatamente igual, num laço sem saída. Agora ele valida a
+configuração existente com DbConnectionStringBuilder antes de reaproveitar;
+se estiver malformada (exatamente o caso da senha com ';'), descarta e
+pergunta de novo. Testado com a config quebrada da 1a tentativa (descarta)
+e com a nova (reaproveita).
+
+
+================================================================
+POR QUE TELAS QUEBRARAM NO CLIENTE — coluna faltando
+================================================================
+
+Restaurei o backup do cliente (16/09) num banco NOVO "farmaciaEliseu2",
+sem tocar no FarmaciaEliseu de desenvolvimento.
+
+CAUSA: a coluna itens_por_movimento.data_pagamento_item NÃO EXISTE no banco
+de produção do cliente (conferi nos dois schemas). Erro do PostgreSQL:
+"42703: coluna i.data_pagamento_item não existe".
+
+CORRIJO UMA AFIRMAÇÃO ERRADA QUE EU TINHA ESCRITO AQUI: mais acima neste
+plano eu registrei que "a coluna já existia no banco antigo exatamente para
+isso". Está errado. A coluna existe na cópia de desenvolvimento que recebi,
+mas no banco real do cliente não existe, e mesmo na minha cópia só 10 linhas
+têm valor — as 10 dos meus próprios testes desta semana. O sistema antigo
+nunca usou essa coluna: ele cria itens "RESTO DE CONTA" (4.063 deles no
+cliente) sem registrar data de pagamento por item. Construí a funcionalidade
+de baixa item a item em cima de uma coluna que só existia no meu ambiente.
+
+Quebrava no cliente: Vender (finalizar venda), Contas a Receber, detalhe do
+movimento e impressão de cupom. Funcionavam: Início, Clientes, Funcionários,
+Produtos, Fechamento de Caixa e as listagens de Movimentação e Cobrança.
+
+SOLUÇÃO (autorizada pelo usuário): ALTER TABLE acrescentando a coluna.
+Testado no farmaciaEliseu2 (mesma estrutura e volume do cliente, 160.470
+itens): levou 21 ms, não alterou nenhum dado, e depois TODOS os endpoints
+responderam 200 — incluindo venda completa (201), item aparecendo em Contas
+a Receber, baixa do item (200) e cancelamento (204).
+
+OUTRAS DESCOBERTAS:
+ - Dos 3 backups, o melhor é o formato custom (backup_20260916.sql, 13 MB):
+   restaura com pg_restore, é 8x menor que os "plain" e permite restauração
+   seletiva. Os plain funcionam mas são desnecessariamente grandes.
+ - O banco do cliente tem DUAS cópias das 5 tabelas: schema "public" (vivo,
+   65.090 movimentos, última venda 16/09) e schema "codigo" (parado desde
+   07/01, 45.972). O app usa public, que é o correto.
+ - clientes.data_nascimento é "date" no cliente e "timestamp" aqui — testado,
+   não causa problema.
+
+
+================================================================
+SEM PODER MEXER NA ESTRUTURA — baixa no nível da VENDA
+================================================================
+
+O usuário não pode alterar a estrutura do banco do cliente. Conferi: não há
+nenhuma coluna livre em itens_por_movimento (as 12 têm uso definido), então
+guardar pagamento por item é impossível nesse banco.
+
+Como o sistema antigo resolvia isso (verificado nos dados reais): ele nunca
+controlou pagamento por item. Quando o cliente paga parte, ele FECHA a venda
+e lança o saldo restante como uma linha "RESTO DE CONTA" numa venda nova.
+São 4.063 lançamentos assim no banco, e em 61.885 vendas pagas o valor_pago
+foi gravado igual ao valor_total. A granularidade de pagamento sempre foi a
+VENDA.
+
+MUDANÇA FEITA (opção escolhida pelo usuário): a tela continua a mesma —
+escolhe o cliente, vê os itens em aberto, seleciona e informa o valor — mas
+a baixa passou a agir no nível da venda:
+  1. as vendas dos itens selecionados são fechadas (valor_pago = valor_total,
+     igual ao sistema antigo), de forma atômica com WHERE data_pagamento IS
+     NULL;
+  2. a diferença entre o total dessas vendas e o que o cliente pagou vira uma
+     venda nova em aberto com um item "RESTO DE CONTA".
+
+A coluna data_pagamento_item foi REMOVIDA de todo o código (modelo, DbContext,
+DTO, mapper, VendasController e ItensReceberController). O sistema não depende
+mais dela.
+
+Na tela: o rodapé agora mostra quantas vendas estão envolvidas, o total delas
+e quanto vai virar "Resto de Conta", e a confirmação explica o efeito antes de
+gravar. A paginação saiu — carrega todos os itens do cliente de uma vez
+(pageSize 200), porque o maior devedor do banco real tem 133 itens e a média é
+8; sem paginação a conta do resto fica exata.
+
+Validação contra o backup real do cliente (farmaciaEliseu2, com a coluna
+removida para ficar idêntico à produção): todos os endpoints em 200, incluindo
+os 4 que quebravam. Cenário de negócio testado: venda fiado de R$ 60 (itens de
+10, 20 e 30), cliente paga R$ 30 -> venda de 60 fechada, venda nova de R$ 30
+criada com item "RESTO DE CONTA", dívida do cliente foi de R$ 60 para R$ 30.
+Concorrência testada com duas baixas simultâneas da mesma venda: uma 200 e
+uma 409, sem venda duplicada. Dados de teste removidos por soft delete.
+
+PENDENTE PARA DECIDIR: o Fechamento de Caixa soma valor_total das vendas
+pagas no dia. Como a venda fecha pelo valor cheio e o saldo vira venda nova,
+a linha "recebido de dívidas antigas" fica maior que o dinheiro que realmente
+entrou (no dia 16/09 do cliente: R$ 4.189,95 fechados contra R$ 1.297,61 de
+restos criados, ou seja R$ 2.892,34 de dinheiro real). É exatamente o mesmo
+comportamento do sistema antigo, mas dá para descontar os restos do dia e
+mostrar o valor líquido, se o usuário quiser.
+
+
+================================================================
+VALIDAÇÃO FINAL DO PACOTE (antes de levar ao cliente)
+================================================================
+
+Teste feito com o ZIP que está em PARA-O-PENDRIVE, extraído e executado
+contra o farmaciaEliseu2 — que é o backup real do cliente com a estrutura
+IDÊNTICA à produção (12 colunas em itens_por_movimento, sem
+data_pagamento_item).
+
+Confirmado antes de começar: o binário do pacote não contém mais nenhuma
+referência a "data_pagamento_item".
+
+API (18 endpoints): todos 200, incluindo os 4 que quebravam (Vender,
+Contas a Receber, detalhe do movimento e cupom). Busca por código de barras
+real do cliente (7891010247386) retornou o produto. Compressão gzip ativa.
+
+Interface (24 conferências, 0 falhas, 0 erros de console): as 9 telas abrem
+com os dados reais; o card "Fiado em aberto" mostra R$ 328.799,94, batendo
+com o banco; detalhe do movimento abre pela linha e lista os itens; Contas
+a Receber pede o cliente, lista sem paginação e mostra no rodapé quantas
+vendas estão envolvidas; Vender com cliente vazio, Qtd antes do produto e
+Enter movendo o foco. Responsividade conferida em 390, 768 e 1440 px nas 9
+telas.
+
+Negócio, ponta a ponta: venda fiado de R$ 100 (itens de 15, 25 e 60),
+cliente paga R$ 40 -> venda de 100 fechada com valor_pago=100, venda nova
+de R$ 60 criada com item "RESTO DE CONTA", dívida do cliente de 100 para
+60, e o resto reaparecendo em Contas a Receber. Cupom gerado nas duas
+versões (com e sem valor).
+
+Reversão: todos os dados de teste removidos por soft delete. Varredura
+final bateu com o baseline EXATAMENTE — 65.090 movimentos, 160.470 itens,
+1.581 clientes e dívida de R$ 328.799,9388, centavo por centavo.
+
+Pacote: os 5 scripts do zip são idênticos aos do repositório (hash), os 4
+.ps1 passam na validação de sintaxe, não há nenhum appsettings.Production
+dentro, 698 arquivos, 95,7 MB.
+
+
+================================================================
+LOTE DE CORREÇÕES (venda, produtos, contas a receber)
+================================================================
+
+1. VENDER — desconto da venda inteira. Campo "Desconto" com alternância
+   R$ / %, ao lado do total. O desconto é distribuído proporcionalmente
+   entre os itens (sobra de centavos no último) em vez de só abater o
+   total: sem isso a soma dos itens não bateria com o valor_total, e como
+   Contas a Receber soma ITENS enquanto a tela Início soma VENDAS, as duas
+   passariam a divergir. Validado: venda de R$ 200 com 15% -> valor_total
+   170, desconto_total 30, itens ajustados de 100 para 85 cada, e a
+   conferência "soma dos itens = valor_total" deu BATE.
+
+2. CUPOM — o desconto agora sai impresso mesmo em venda fiada. Antes o
+   bloco SUBTOTAL/DESCONTO só aparecia quando a venda estava paga; agora
+   só o TOTAL fica como APRAZO no fiado, e o abatimento aparece sempre.
+   Conferido no cupom gerado: "SUBTOTAL: 200,00 / DESCONTO: -30,00".
+
+3. VENDER — fluxo do leitor invertido. O campo de código de barras voltou
+   a vir ANTES da quantidade. O Enter que o leitor dispara não adiciona
+   mais o item: ele busca o produto, mostra "Lido: <produto>" e joga o
+   foco na quantidade. Enter na quantidade (ou o botão "Adicionar", novo)
+   é que fecha o item e devolve o foco ao código de barras.
+
+4. VENDER — padrões ao abrir: "Marcar" em vez de "Dinheiro", e "Informar
+   valor" em "Não". Valem também no reset depois de finalizar uma venda.
+
+5. PRODUTOS — a busca passou a procurar por descrição E código de barras.
+   O CrudPage trocou a prop searchKey (um campo) por searchKeys (lista).
+
+6. CONTAS A RECEBER — BUG CORRIGIDO: não imprimia nada ao dar baixa. A
+   chamada de impressão se perdeu quando reescrevi a tela para o fluxo
+   cliente-primeiro. Agora, depois da baixa, o sistema oferece o cupom:
+   quando sobrou saldo imprime o "Resto de Conta" (o que o cliente ainda
+   deve), e quando quitou tudo imprime a venda fechada. Testados os dois
+   caminhos.
+
+Sobre "não vai para o histórico": não consegui reproduzir. Os dois
+movimentos (a venda fechada e o Resto de Conta) aparecem normalmente na
+Movimentação, e a baixa aparece no Fechamento de Caixa. O usuário pediu
+para deixar de lado por enquanto.
+
+ACHADO NÃO TRATADO: todo movimento criado pelo nosso sistema grava
+codigo_movimento = 0, enquanto as 65.090 vendas reais do cliente têm
+código entre 1 e 999.938 (não sequencial e não único — há ~1.900
+repetidos). Na Movimentação a coluna "Código" mostra 0 nas vendas novas, e
+não dá para buscar por código. Vale decidir depois como gerar esse número.
+
+Validação: 16 conferências de interface (padrões, ordem dos campos, foco,
+desconto em R$ e %, busca por código de barras) sem falha e sem erro de
+console, mais os testes de negócio acima. Dados de teste revertidos por
+soft delete e varredura final batendo com o baseline do banco do cliente
+(65.090 movimentos, 160.470 itens, 1.581 clientes, dívida R$ 328.799,9388).
+
+CORREÇÃO DA MÁSCARA DE DINHEIRO: o formatMoney passou a usar o formato
+brasileiro completo, com ponto no milhar além da vírgula nos centavos
+(30000 -> "R$ 30.000,00"). Antes ficava "R$ 30000,00" — isso revoga a
+instrução anterior registrada aqui de "sem separador de milhar". O cupom
+impresso já usava esse formato (N2 com cultura pt-BR), então agora a tela
+e o papel ficaram iguais.
+
+Conferido na tela com os dados do cliente: "Fiado em aberto R$ 328.799,94",
+Cobrança com "R$ 3.194,99" e Contas a Receber com "R$ 1.941,81". Testados
+os limites: 0, 0,50, 1.321,14, 30.000,00, 1.500.000,50, além de nulo e
+vazio (que continuam retornando string vazia). Nenhum erro de console.
+
+
+================================================================
+TESTE DE ATENDIMENTO COMPLETO (atuando como funcionário)
+================================================================
+
+Feito pela interface, contra a cópia real do cliente (farmaciaEliseu2),
+com os três serviços no ar: backend, frontend e AGENTE DE IMPRESSÃO — as
+impressões foram de verdade, chegando ao spooler do Windows.
+
+Cadastros (9 conferências, 0 falhas): funcionário "CLAUDE ATENDENTE TESTE";
+3 remédios com dados distintos (preço, unidade, laboratório, princípio
+ativo, código de barras); 3 clientes com celular, CPF e endereço. Conferido
+que o produto é encontrado pelo código de barras e os 3 clientes pela busca.
+
+Vendas (todas lançadas pelo leitor de código de barras, 6 no total):
+  65101 Cliente 1, DINHEIRO, 2 itens ............. R$ 32,90 (informar valor SIM)
+  65102 Cliente 2, FIADO, 3 itens, -10% .......... R$ 55,17 (desconto R$ 6,13)
+  65103 Cliente 3, FIADO, 1 item, -R$ 3,00 ....... R$ 63,00
+  65104 Cliente 2, FIADO, 1 item ................. R$ 23,70
+  65105 Cliente 1, FIADO, 1 item ................. R$ 66,00
+  65106 RESTO DE CONTA do Cliente 1 .............. R$ 26,00
+Em todas, a soma dos itens bateu com o valor_total (conferido no banco).
+
+Pagamentos:
+ - Cliente 3 voltou e pagou tudo -> venda fechada, sem resto, dívida zerada.
+ - Cliente 2 voltou e pagou as duas vendas por completo -> dívida zerada.
+ - Cliente 1 voltou devendo R$ 66,00 e pagou R$ 40,00 pelo botão "Resto de
+   Conta" -> venda fechada e R$ 26,00 lançados como venda nova de RESTO DE
+   CONTA, que reapareceu corretamente em Contas a Receber.
+
+Impressão: o agente respondeu em todos os pontos (venda, quitação total e
+resto de conta), sempre sem o erro de conexão, e o POST /imprimir devolveu
+{"ok":true,"impressora":"Microsoft Print to PDF"}. O cupom da venda com
+desconto saiu com "SUBTOTAL: 61,30 / DESCONTO: -6,13" e vendedor
+"CLAUDE ATENDENTE TESTE".
+
+Duas correções no MEU teste, não no sistema: (1) a mensagem de sucesso da
+venda some em 5 s e eu lia depois de 9 s — as vendas estavam gravadas; (2)
+ao selecionar TODOS os itens e clicar "Dar Baixa" o sistema quita tudo (é o
+correto) — para pagamento parcial o caminho é o botão "Resto de Conta".
+
+Limpeza: os 13 registros criados (1 funcionário, 3 produtos, 3 clientes e 6
+movimentos com seus itens) foram removidos pelas próprias telas do sistema,
+sempre por soft delete. A varredura final bateu com o baseline nas 6
+métricas, incluindo a dívida total em R$ 328.799,9388, e não sobrou nenhum
+registro meu ativo.
+
+OBSERVAÇÃO sobre o Fechamento de Caixa (já apontada antes, agora com número
+concreto): o dia fechou com "recebido em dinheiro R$ 240,77", mas o caixa
+real foi R$ 214,77 — a diferença de R$ 26,00 é o resto de conta, que entra
+como venda fechada pelo valor cheio e volta como venda nova em aberto. É o
+mesmo comportamento do sistema antigo.
+
+CORREÇÃO — pagamento parcial marcando só alguns itens:
+O usuário apontou (com razão) que marcar parte dos itens e clicar em "Dar
+Baixa" também deve funcionar, sem erro. Testei esse caminho, que eu não
+tinha testado antes, e ele dava atrito: a tela já sabia o valor selecionado
+mas abria o diálogo "Resto de Conta" com o campo VAZIO, obrigando o
+operador a redigitar um número que o sistema já tinha.
+
+Mudanças:
+ - O seletor de "Funcionário" saiu do diálogo e foi para a tela, ao lado do
+   Cliente. Com ele preenchido, marcar alguns itens e clicar em "Dar Baixa"
+   resolve em um clique: confirma, fecha as vendas e lança o resto.
+ - Sem funcionário escolhido, agora aparece um aviso na própria tela em vez
+   de desviar para o diálogo.
+ - O botão "Resto de Conta" (para quando o cliente entrega um valor
+   qualquer) passou a abrir com o campo JÁ PREENCHIDO com o total marcado.
+
+BUG CORRIGIDO junto: a previsão "Restante a lançar como Resto de Conta"
+dentro do diálogo calculava sobre o total dos ITENS MARCADOS, mas o backend
+calcula sobre o total das VENDAS envolvidas. Com seleção parcial o número
+mostrado ficava errado — ex.: venda de R$ 100, marca só o item de R$ 40,
+paga R$ 25: a tela previa R$ 15 quando o correto é R$ 75. Agora a previsão
+e o cabeçalho do diálogo usam o total das vendas, e foi conferido que o
+resultado real (R$ 75,00) bate com o previsto.
+
+Validação (11 conferências): caminho A — marca 2 de 3 itens de uma venda de
+R$ 60 e dá baixa: avisa se faltar funcionário, confirma direto quando tem,
+gera resto de R$ 30,00 e imprime. Caminho B — marca 1 item de uma venda de
+R$ 100, abre o Resto de Conta já preenchido com R$ 40,00, troca para R$ 25
+e vê a previsão correta de R$ 75,00, que se confirma no resultado.
+Impressão reconferida com o agente ligado. Todos os dados de teste
+removidos por soft delete e varredura final batendo com o baseline nas 6
+métricas.
+
+
+================================================================
+VALIDAÇÃO FINAL ANTES DE LEVAR AO CLIENTE (29/09)
+================================================================
+
+Pacote regerado do código atual e testado com o executável EXTRAÍDO do
+próprio zip, contra o farmaciaEliseu2 (cópia real do cliente, 12 colunas em
+itens_por_movimento, sem data_pagamento_item). Agente de impressão ligado —
+as impressões foram reais.
+
+API: 19 endpoints, 0 falhas. Compressão gzip ativa (/api/produtos em 2,77 MB).
+
+Interface: 43 conferências, 0 falhas, 0 erros de console —
+ - as 9 telas abrindo com os dados reais;
+ - máscara com milhar (R$ 328.799,94);
+ - Vender abrindo em "Marcar" + "Informar valor Não", cliente vazio, código
+   de barras antes da Qtd., botão Adicionar desabilitado, Enter do leitor
+   levando o foco à quantidade com "Lido: <produto>", item entrando só no
+   Enter da quantidade e com a quantidade certa;
+ - desconto em R$ e em %, com Subtotal e Desconto total na tela;
+ - Produtos achando por código de barras e por nome, sem Preço de Compra,
+   com os 3 obrigatórios bloqueando o salvar;
+ - Funcionários só com Nome;
+ - visualizar por clique na linha nos 3 cadastros;
+ - Movimentação sem o olho e abrindo pela linha, mantendo Cancelar/Imprimir;
+ - Cobrança só consulta (diálogo só com Fechar);
+ - Contas a Receber pedindo o cliente, com o campo Funcionário na tela,
+   ordem decrescente e sem paginação;
+ - responsividade em 390, 768 e 1440 px nas 9 telas.
+
+Negócio: 12 conferências, 0 falhas. Venda fiada de R$ 100 com desconto de
+R$ 10 -> R$ 90,00, com o desconto distribuído entre os itens (30->27 e
+70->63). Pagamento parcial marcando só um item: avisa se faltar funcionário,
+confirma em um clique quando tem, gera resto de R$ 63,00 e imprime.
+Quitação do resto zerando a dívida. Impressão funcionou nos três pontos.
+
+Pacote: 95,7 MB, 698 arquivos, os 5 scripts com hash idêntico ao
+repositório, os 4 .ps1 com sintaxe válida, nenhum appsettings.Production nem
+Development dentro, e as 4 correções desta rodada confirmadas no JS
+compilado.
+
+Limpeza: dados de teste removidos por soft delete; varredura final bateu com
+o baseline nas 6 métricas (dívida em R$ 328.799,9388).
+
+PENDÊNCIA CONHECIDA: o instalar-servidor.ps1 não para o serviço
+FarmaciaEliseuPrintAgent antes de copiar os arquivos. Como o executável do
+agente fica travado pelo Windows enquanto o serviço roda, a cópia falharia.
+Na visita de 27/09 isso foi contornado parando o agente na mão antes de
+rodar o instalador. Corrigir no script.

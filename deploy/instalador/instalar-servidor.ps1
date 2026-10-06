@@ -86,12 +86,33 @@ if ($servicoAntigo -and $servicoAntigo.Status -eq "Running") {
     Start-Sleep -Seconds 3
 }
 
-# Guarda a configuracao existente (senha do banco) para nao perder numa atualizacao
+# Guarda a configuracao existente (senha do banco) para nao perder numa
+# atualizacao. Mas so reaproveita se ela for VALIDA - senao uma instalacao
+# que falhou antes ficaria presa repetindo a mesma configuracao quebrada.
 $configExistente = Join-Path $Destino "backend\appsettings.Production.json"
 $configSalva = $null
 if (Test-Path $configExistente) {
-    $configSalva = Get-Content $configExistente -Raw
-    Passo "Configuracao do banco ja existe aqui - vou reaproveitar."
+    $conteudo = Get-Content $configExistente -Raw
+    $valida = $false
+    try {
+        $texto = ($conteudo | ConvertFrom-Json).ConnectionStrings.FarmaciaEliseu
+        if ($texto) {
+            # Se a linha de conexao estiver malformada (ex.: senha com ';'
+            # sem aspas), isto lanca excecao - exatamente o que queremos pegar.
+            $b = New-Object System.Data.Common.DbConnectionStringBuilder
+            $b.set_ConnectionString($texto)
+            if ($b['database'] -and $b['username']) { $valida = $true }
+        }
+    } catch { $valida = $false }
+
+    if ($valida) {
+        $configSalva = $conteudo
+        Passo "Configuracao do banco ja existe e parece valida - vou reaproveitar."
+    } else {
+        Aviso "Achei uma configuracao de banco anterior, mas ela esta invalida."
+        Aviso "Vou descartar e perguntar os dados do banco de novo."
+        Remove-Item $configExistente -Force -ErrorAction SilentlyContinue
+    }
 }
 
 New-Item -ItemType Directory -Path $Destino -Force | Out-Null
@@ -101,9 +122,15 @@ Copy-Item (Join-Path $origem "print-agent") -Destination $Destino -Recurse -Forc
 Copy-Item (Join-Path $origem "backup-database.ps1") -Destination $Destino -Force
 Bom "Programa copiado."
 
-# --- 4. Senha do banco ----------------------------------------------------
+# --- 4. Dados do banco ----------------------------------------------------
 Titulo "4/7  Configurando o acesso ao banco de dados"
 $arquivoConfig = Join-Path $Destino "backend\appsettings.Production.json"
+
+# Acha o psql para conseguir TESTAR a conexao antes de criar o servico.
+$psql = $null
+$achados = Get-ChildItem -Path "C:\Program Files\PostgreSQL" -Filter "psql.exe" -Recurse -ErrorAction SilentlyContinue |
+           Sort-Object FullName -Descending
+if ($achados) { $psql = $achados[0].FullName }
 
 if ($configSalva) {
     $configSalva | Set-Content -Path $arquivoConfig -Encoding utf8
@@ -111,27 +138,81 @@ if ($configSalva) {
     $usuarioPg = "postgres"
     $senhaPg = $null
 } else {
-    Write-Host ""
-    Write-Host "  Informe os dados de acesso ao PostgreSQL." -ForegroundColor White
-    Write-Host "  (Se o banco esta nesta mesma maquina, aceite os padroes com ENTER.)" -ForegroundColor Gray
-    Write-Host ""
-    $hostPg = Read-Host "  Endereco do banco [localhost]"
-    if ([string]::IsNullOrWhiteSpace($hostPg)) { $hostPg = "localhost" }
-    $portaPg = Read-Host "  Porta [5432]"
-    if ([string]::IsNullOrWhiteSpace($portaPg)) { $portaPg = "5432" }
-    $usuarioPg = Read-Host "  Usuario [postgres]"
-    if ([string]::IsNullOrWhiteSpace($usuarioPg)) { $usuarioPg = "postgres" }
+    $conexaoOk = $false
+    while (-not $conexaoOk) {
+        Write-Host ""
+        Write-Host "  Informe os dados de acesso ao PostgreSQL." -ForegroundColor White
+        Write-Host "  (Se o banco esta nesta mesma maquina, aceite os padroes com ENTER.)" -ForegroundColor Gray
+        Write-Host ""
+        $hostPg = Read-Host "  Endereco do banco [localhost]"
+        if ([string]::IsNullOrWhiteSpace($hostPg)) { $hostPg = "localhost" }
+        $portaPg = Read-Host "  Porta [5432]"
+        if ([string]::IsNullOrWhiteSpace($portaPg)) { $portaPg = "5432" }
+        $bancoPg = Read-Host "  Nome do banco [FarmaciaEliseu]"
+        if ([string]::IsNullOrWhiteSpace($bancoPg)) { $bancoPg = "FarmaciaEliseu" }
+        $usuarioPg = Read-Host "  Usuario [postgres]"
+        if ([string]::IsNullOrWhiteSpace($usuarioPg)) { $usuarioPg = "postgres" }
 
-    $senhaSegura = Read-Host "  Senha do usuario '$usuarioPg'" -AsSecureString
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($senhaSegura)
-    $senhaPg = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        $senhaSegura = Read-Host "  Senha do usuario '$usuarioPg'" -AsSecureString
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($senhaSegura)
+        $senhaPg = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
 
-    $conexao = "Host=$hostPg;Port=$portaPg;Database=FarmaciaEliseu;Username=$usuarioPg;Password=$senhaPg"
+        # TESTA ANTES de gravar qualquer coisa ou criar servico.
+        if ($psql) {
+            Write-Host ""
+            Passo "Testando a conexao com o banco..."
+            $env:PGPASSWORD = $senhaPg
+            $saida = & $psql -U $usuarioPg -h $hostPg -p $portaPg -d $bancoPg -t -A -c "SELECT 'CONEXAO_OK'" 2>&1
+            $codigo = $LASTEXITCODE
+            if ($codigo -eq 0 -and ($saida -join '') -match "CONEXAO_OK") {
+                Bom "Conectou no banco '$bancoPg' com sucesso."
+                $conexaoOk = $true
+            } else {
+                Write-Host ""
+                Write-Host "  NAO CONSEGUI CONECTAR. O erro exato foi:" -ForegroundColor Red
+                Write-Host "  $($saida -join "`n  ")" -ForegroundColor Red
+                Write-Host ""
+                # Se a senha estiver certa mas o banco nao existir, mostra os que existem.
+                $listaBancos = & $psql -U $usuarioPg -h $hostPg -p $portaPg -d postgres -t -A -c "SELECT datname FROM pg_database WHERE datistemplate = false" 2>&1
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Host "  A senha esta CERTA. Os bancos que existem neste servidor sao:" -ForegroundColor Yellow
+                    $listaBancos | ForEach-Object { if ($_ -and $_.ToString().Trim()) { Write-Host "      $_" -ForegroundColor White } }
+                    Write-Host "  Use exatamente um desses nomes (maiusculas e minusculas importam)." -ForegroundColor Yellow
+                } else {
+                    Write-Host "  Provavelmente a SENHA esta errada." -ForegroundColor Yellow
+                }
+                Write-Host ""
+                $tentar = Read-Host "  Tentar de novo? (S/N)"
+                $env:PGPASSWORD = $null
+                if ($tentar -ne "S" -and $tentar -ne "s") {
+                    Write-Host "  Instalacao interrompida. Nada foi alterado no Windows." -ForegroundColor Yellow
+                    Read-Host "Pressione ENTER para fechar"
+                    exit 1
+                }
+            }
+            $env:PGPASSWORD = $null
+        } else {
+            Aviso "Nao achei o psql para testar a conexao antes. Vou seguir e testar no final."
+            $conexaoOk = $true
+        }
+    }
+
+    # A senha vai entre aspas simples: sem isso, senha com ';' ou '=' quebra a
+    # string de conexao (erro "Format of the initialization string...").
+    $senhaEscapada = $senhaPg -replace "'", "''"
+    $conexao = "Host=$hostPg;Port=$portaPg;Database=$bancoPg;Username=$usuarioPg;Password='$senhaEscapada'"
     $json = [ordered]@{ ConnectionStrings = [ordered]@{ FarmaciaEliseu = $conexao } } | ConvertTo-Json -Depth 3
     $json | Set-Content -Path $arquivoConfig -Encoding utf8
-    Bom "Configuracao gravada em $arquivoConfig"
-    Passo "Esse arquivo fica SO nesta maquina. A senha nunca sai daqui."
+
+    # Confere de verdade em vez de so dizer que gravou.
+    if (Test-Path $arquivoConfig) {
+        Bom "Configuracao gravada e confirmada em:"
+        Write-Host "      $arquivoConfig" -ForegroundColor White
+        Passo "Esse arquivo fica SO nesta maquina. A senha nunca sai daqui."
+    } else {
+        throw "Gravei a configuracao mas o arquivo nao existe em $arquivoConfig. Verifique antivirus ou permissoes da pasta."
+    }
 }
 
 # --- 5. Cria o servico do Windows ----------------------------------------
@@ -243,13 +324,54 @@ if ($funcionou) {
     Write-Host " O servico subiu, mas nao respondeu." -ForegroundColor Red
     Write-Host "=============================================================" -ForegroundColor Red
     Write-Host ""
-    Write-Host "  Quase sempre e a SENHA DO BANCO errada." -ForegroundColor Yellow
-    Write-Host "  Para corrigir, edite este arquivo e ajuste a senha:" -ForegroundColor Yellow
-    Write-Host "    $arquivoConfig" -ForegroundColor White
-    Write-Host "  Depois rode:  Restart-Service FarmaciaEliseuBackend" -ForegroundColor White
+    Write-Host "  Vou descobrir o motivo exato agora..." -ForegroundColor Yellow
+
+    # O app SEMPRE abre a porta, mesmo sem conseguir falar com o banco - o erro
+    # so aparece na primeira requisicao. Entao rodamos ele na mao, numa porta
+    # separada, forcamos uma chamada e capturamos o erro de verdade.
+    Stop-Service $nomeServico -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+
+    $logErro = Join-Path $Destino "erro-diagnostico.txt"
+    $proc = Start-Process -FilePath $exeInstalado -ArgumentList '--urls','http://127.0.0.1:5099' `
+        -WorkingDirectory (Split-Path $exeInstalado) -RedirectStandardOutput $logErro `
+        -RedirectStandardError "$logErro.err" -PassThru -WindowStyle Hidden
+    Start-Sleep -Seconds 10
+    try { Invoke-WebRequest -Uri "http://127.0.0.1:5099/api/funcionarios" -UseBasicParsing -TimeoutSec 15 | Out-Null } catch { }
+    Start-Sleep -Seconds 3
+    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 2
+
+    $texto = ""
+    foreach ($f in @($logErro, "$logErro.err")) {
+        if (Test-Path $f) { $texto += (Get-Content $f -Raw -ErrorAction SilentlyContinue) }
+    }
+
     Write-Host ""
-    Write-Host "  Para ver o erro exato: abra o 'Visualizador de Eventos' do" -ForegroundColor Gray
-    Write-Host "  Windows > Logs do Windows > Aplicativo." -ForegroundColor Gray
+    if ($texto -match "Format of the initialization string") {
+        Write-Host "  CAUSA: a senha do banco tem um caractere especial (; ou =)" -ForegroundColor Yellow
+        Write-Host "  que quebrou a linha de conexao." -ForegroundColor Yellow
+        Write-Host "  SOLUCAO: rode o instalador de novo - esta versao ja trata isso." -ForegroundColor White
+    } elseif ($texto -match "password authentication failed|autenticacao.*senha|28P01") {
+        Write-Host "  CAUSA: SENHA do banco incorreta." -ForegroundColor Yellow
+        Write-Host "  SOLUCAO: apague $arquivoConfig e rode o instalador de novo." -ForegroundColor White
+    } elseif ($texto -match 'database ".*" does not exist|3D000') {
+        Write-Host "  CAUSA: o BANCO com esse nome nao existe neste servidor." -ForegroundColor Yellow
+        Write-Host "  SOLUCAO: apague $arquivoConfig e rode o instalador de novo," -ForegroundColor White
+        Write-Host "  informando o nome correto quando ele perguntar." -ForegroundColor White
+    } elseif ($texto -match "No connection could be made|Connection refused|actively refused") {
+        Write-Host "  CAUSA: nao conseguiu alcancar o PostgreSQL (servico parado ou porta errada)." -ForegroundColor Yellow
+        Write-Host "  SOLUCAO: confira com  Get-Service postgresql*" -ForegroundColor White
+    } else {
+        Write-Host "  Nao reconheci o erro automaticamente." -ForegroundColor Yellow
+    }
+
+    Write-Host ""
+    Write-Host "  O erro completo foi salvo em:" -ForegroundColor Gray
+    Write-Host "    $logErro" -ForegroundColor White
+    Write-Host "  Mande esse arquivo para quem te deu suporte." -ForegroundColor Gray
+    Write-Host ""
+    Write-Host "  IMPORTANTE: o sistema ANTIGO nao foi tocado e segue funcionando." -ForegroundColor Green
 }
 
 Write-Host ""

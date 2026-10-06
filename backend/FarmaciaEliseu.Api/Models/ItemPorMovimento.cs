@@ -14,5 +14,4 @@ public class ItemPorMovimento
     public decimal? PrecoTotalAtual { get; set; }
     public DateTime DataCadastro { get; set; }
     public bool Deletado { get; set; }
-    public DateTime? DataPagamentoItem { get; set; }
 }

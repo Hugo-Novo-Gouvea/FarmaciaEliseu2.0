@@ -22,6 +22,8 @@ import {
   TableHead,
   TableRow,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
@@ -55,15 +57,22 @@ export function VenderPage() {
   const [clientes, setClientes] = useState<Cliente[]>([])
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
 
-  const [formaPagamento, setFormaPagamento] = useState<FormaPagamento>('dinheiro')
-  const [informarValor, setInformarValor] = useState<'sim' | 'nao'>('sim')
+  // Padrões pedidos pela farmácia: a maioria das vendas é fiado, e o cupom
+  // normalmente sai sem valor.
+  const [formaPagamento, setFormaPagamento] = useState<FormaPagamento>('marcar')
+  const [informarValor, setInformarValor] = useState<'sim' | 'nao'>('nao')
   const [clienteSelecionado, setClienteSelecionado] = useState<Cliente | null>(null)
   const [funcionarioId, setFuncionarioId] = useState<number | ''>('')
 
   const [codigoBarras, setCodigoBarras] = useState('')
   const [quantidade, setQuantidade] = useState('1')
+  // Produto lido pelo leitor, esperando a quantidade antes de entrar no carrinho.
+  const [produtoPendente, setProdutoPendente] = useState<Produto | null>(null)
   const [carrinho, setCarrinho] = useState<ItemCarrinho[]>([])
   const [chaveEditando, setChaveEditando] = useState<string | null>(null)
+
+  const [descontoGeralTipo, setDescontoGeralTipo] = useState<'valor' | 'percentual'>('valor')
+  const [descontoGeralInput, setDescontoGeralInput] = useState('')
 
   const [buscaAberta, setBuscaAberta] = useState(false)
   const [buscaTermo, setBuscaTermo] = useState('')
@@ -78,6 +87,7 @@ export function VenderPage() {
   const [finalizando, setFinalizando] = useState(false)
 
   const codigoBarrasRef = useRef<HTMLInputElement>(null)
+  const quantidadeRef = useRef<HTMLInputElement>(null)
 
   // Começa sem cliente selecionado de propósito: se já viesse preenchido, é
   // fácil esquecer de trocar e lançar a venda no cliente errado.
@@ -146,19 +156,17 @@ export function VenderPage() {
     setNovoClienteAberto(false)
   }
 
+  // O leitor de código de barras dispara Enter sozinho. Aqui isso NÃO adiciona
+  // o item ainda: guarda o produto e joga o foco na quantidade, que é onde o
+  // operador confirma (com Enter ou no botão Adicionar).
   const handleCodigoBarrasKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter') return
     const termo = codigoBarras.trim()
     if (!termo) return
 
-    const qtd = Math.max(1, Number(quantidade) || 1)
-
     const porCodigoBarras = await produtosApi.buscarPorCodigoBarras(termo)
     if (porCodigoBarras) {
-      adicionarAoCarrinho(porCodigoBarras, qtd)
-      setCodigoBarras('')
-      setQuantidade('1')
-      codigoBarrasRef.current?.focus()
+      prepararProduto(porCodigoBarras)
       return
     }
 
@@ -173,17 +181,41 @@ export function VenderPage() {
     }
   }
 
-  const handleSelecionarBusca = (produto: Produto) => {
-    const qtd = Math.max(1, Number(quantidade) || 1)
-    adicionarAoCarrinho(produto, qtd)
-    setBuscaAberta(false)
+  const prepararProduto = (produto: Produto) => {
+    setProdutoPendente(produto)
+    setQuantidade('1')
+    setTimeout(() => {
+      quantidadeRef.current?.focus()
+      quantidadeRef.current?.select()
+    }, 0)
+  }
+
+  const confirmarProdutoPendente = () => {
+    if (!produtoPendente) return
+    adicionarAoCarrinho(produtoPendente, Math.max(1, Number(quantidade) || 1))
+    setProdutoPendente(null)
     setCodigoBarras('')
     setQuantidade('1')
     codigoBarrasRef.current?.focus()
   }
 
-  const total = carrinho.reduce((soma, item) => soma + calcularTotalItem(item), 0)
-  const descontoTotalGeral = carrinho.reduce((soma, item) => soma + calcularDescontoItem(item), 0)
+  const handleSelecionarBusca = (produto: Produto) => {
+    setBuscaAberta(false)
+    setCodigoBarras('')
+    prepararProduto(produto)
+  }
+
+  const totalBruto = carrinho.reduce((soma, item) => soma + calcularTotalItem(item), 0)
+  const descontoDosItens = carrinho.reduce((soma, item) => soma + calcularDescontoItem(item), 0)
+
+  const descontoGeralBruto =
+    descontoGeralTipo === 'percentual'
+      ? (totalBruto * (Number(descontoGeralInput) || 0)) / 100
+      : Number(descontoGeralInput) || 0
+  const descontoGeral = Math.min(Math.max(descontoGeralBruto, 0), totalBruto)
+
+  const total = totalBruto - descontoGeral
+  const descontoTotalGeral = descontoDosItens + descontoGeral
 
   const finalizarVenda = async () => {
     setErro(null)
@@ -203,18 +235,29 @@ export function VenderPage() {
 
     setFinalizando(true)
     try {
+      // O desconto geral é distribuído proporcionalmente entre os itens, com a
+      // sobra de centavos no último. Sem isso, a soma dos itens não bateria com
+      // o valor_total da venda — e Contas a Receber soma itens enquanto a tela
+      // Início soma vendas, então os dois passariam a divergir.
+      const totaisComDesconto = carrinho.map((item) =>
+        totalBruto > 0 ? (calcularTotalItem(item) * total) / totalBruto : 0,
+      )
+      const arredondados = totaisComDesconto.map((v) => Math.round(v * 100) / 100)
+      const sobra = Math.round((total - arredondados.reduce((s, v) => s + v, 0)) * 100) / 100
+      if (arredondados.length > 0) arredondados[arredondados.length - 1] += sobra
+
       const resultado = await vendasApi.criar({
         clientesId: clienteSelecionado.clientesId,
         funcionariosId: Number(funcionarioId),
         formaPagamento,
         descontoTotal: descontoTotalGeral,
-        itens: carrinho.map((item) => ({
+        itens: carrinho.map((item, i) => ({
           produtosId: item.produtosId,
           descricaoAvulso: item.produtosId === PRODUTO_AVULSO_ID ? item.descricao : undefined,
           quantidade: item.quantidade,
           // Preço unitário já líquido de desconto, para o total gravado
           // (quantidade * precoUnitario) bater com o valor cobrado de fato.
-          precoUnitario: calcularTotalItem(item) / item.quantidade,
+          precoUnitario: arredondados[i] / item.quantidade,
         })),
       })
 
@@ -222,10 +265,13 @@ export function VenderPage() {
       setCarrinho([])
       setClienteSelecionado(null)
       setFuncionarioId('')
-      setFormaPagamento('dinheiro')
+      setFormaPagamento('marcar')
+      setDescontoGeralInput('')
+      setDescontoGeralTipo('valor')
+      setProdutoPendente(null)
 
       await perguntarEImprimir(resultado.movimentosId, informarValor === 'sim')
-      setInformarValor('sim')
+      setInformarValor('nao')
     } catch (err) {
       setErro(getErrorMessage(err, 'Não foi possível finalizar a venda.'))
     } finally {
@@ -335,21 +381,7 @@ export function VenderPage() {
         <Typography variant="subtitle2" sx={{ mb: 1 }}>
           Produtos
         </Typography>
-        <Box sx={{ display: 'flex', gap: 1, mb: 2, flexWrap: 'wrap' }}>
-          <TextField
-            label="Qtd."
-            type="number"
-            value={quantidade}
-            onChange={(e) => setQuantidade(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                codigoBarrasRef.current?.focus()
-              }
-            }}
-            size="small"
-            sx={{ width: 100 }}
-          />
+        <Box sx={{ display: 'flex', gap: 1, mb: 1, flexWrap: 'wrap', alignItems: 'center' }}>
           <TextField
             inputRef={codigoBarrasRef}
             label="Código de barras ou nome do produto"
@@ -360,10 +392,39 @@ export function VenderPage() {
             sx={{ flexGrow: 1, minWidth: 180 }}
             autoFocus
           />
+          <TextField
+            inputRef={quantidadeRef}
+            label="Qtd."
+            type="number"
+            value={quantidade}
+            onChange={(e) => setQuantidade(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                confirmarProdutoPendente()
+              }
+            }}
+            size="small"
+            sx={{ width: 100 }}
+          />
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={confirmarProdutoPendente}
+            disabled={!produtoPendente}
+          >
+            Adicionar
+          </Button>
           <Button variant="outlined" startIcon={<AddIcon />} onClick={() => setItemAvulsoAberto(true)}>
             Item avulso
           </Button>
         </Box>
+
+        <Typography variant="body2" sx={{ mb: 2 }} color={produtoPendente ? 'primary.main' : 'text.secondary'}>
+          {produtoPendente
+            ? `Lido: ${produtoPendente.descricao} — informe a quantidade e aperte Enter.`
+            : 'Passe o leitor no código de barras (ou digite o nome e aperte Enter).'}
+        </Typography>
 
         <TableContainer>
           <Table size="small" sx={{ minWidth: 720 }}>
@@ -412,11 +473,36 @@ export function VenderPage() {
         </TableContainer>
       </Paper>
 
-      <Box sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}>
+      <Box sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <TextField
+            label="Desconto"
+            type="number"
+            size="small"
+            value={descontoGeralInput}
+            onChange={(e) => setDescontoGeralInput(e.target.value)}
+            sx={{ width: 120 }}
+          />
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            value={descontoGeralTipo}
+            onChange={(_, v) => v && setDescontoGeralTipo(v)}
+          >
+            <ToggleButton value="valor">R$</ToggleButton>
+            <ToggleButton value="percentual">%</ToggleButton>
+          </ToggleButtonGroup>
+        </Box>
+
         {descontoTotalGeral > 0 && (
-          <Typography variant="body2" color="text.secondary">
-            Desconto total: -{formatMoney(descontoTotalGeral)}
-          </Typography>
+          <Box sx={{ textAlign: 'right' }}>
+            <Typography variant="body2" color="text.secondary">
+              Subtotal: {formatMoney(totalBruto + descontoDosItens)}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Desconto total: -{formatMoney(descontoTotalGeral)}
+            </Typography>
+          </Box>
         )}
         <Typography variant="h6">Total: {formatMoney(total)}</Typography>
         <Button

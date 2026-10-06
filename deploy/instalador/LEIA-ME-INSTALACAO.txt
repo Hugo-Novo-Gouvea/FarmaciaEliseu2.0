@@ -70,13 +70,23 @@ PASSO 3. Copie e cole a linha abaixo NA JANELA AZUL e aperte ENTER:
 
 PASSO 4. O instalador vai conversar com voce. Ele pergunta:
 
-           "Endereco do banco [localhost]"  -> so aperte ENTER
-           "Porta [5432]"                   -> so aperte ENTER
-           "Usuario [postgres]"             -> so aperte ENTER
-           "Senha do usuario 'postgres'"    -> digite a senha
+           "Endereco do banco [localhost]"   -> so aperte ENTER
+           "Porta [5432]"                    -> so aperte ENTER
+           "Nome do banco [FarmaciaEliseu]"  -> so aperte ENTER
+           "Usuario [postgres]"              -> so aperte ENTER
+           "Senha do usuario 'postgres'"     -> digite a senha
 
          A senha NAO aparece na tela enquanto voce digita. Isso e
          normal - digite e aperte ENTER.
+
+         Em seguida ele TESTA a conexao na hora e mostra:
+
+             OK  Conectou no banco 'FarmaciaEliseu' com sucesso.
+
+         Se a senha ou o nome do banco estiverem errados, ele avisa
+         NA HORA, mostra o erro exato, lista os bancos que existem no
+         servidor e deixa voce tentar de novo - sem ter mexido em
+         nada no Windows ainda.
 
          A partir dai ele faz tudo sozinho:
            - copia o sistema para C:\FarmaciaEliseu
@@ -167,13 +177,19 @@ sobe junto com o servidor, todo dia.
       (procure "Endereco IPv4")
 
 "O instalador terminou em vermelho dizendo que nao respondeu"
-    Quase sempre e a senha do banco errada. Corrija assim:
-      1. Abra o Bloco de Notas COMO ADMINISTRADOR
-      2. Abra o arquivo:
+    Ele ja investiga sozinho e diz a causa na tela (senha errada,
+    nome do banco errado, PostgreSQL parado, etc.), e salva o erro
+    completo em:
+        C:\FarmaciaEliseu\erro-diagnostico.txt
+
+    Na maioria dos casos a solucao e refazer a configuracao:
+      1. Apague o arquivo:
          C:\FarmaciaEliseu\backend\appsettings.Production.json
-      3. Ajuste a senha depois de "Password="
-      4. Salve e rode na janela azul:
-             Restart-Service FarmaciaEliseuBackend
+      2. Rode o instalador de novo - ele vai perguntar os dados do
+         banco outra vez e testar antes de prosseguir.
+
+    Se precisar de suporte, mande o erro-diagnostico.txt.
+    Lembrando: o sistema ANTIGO nao e tocado e segue funcionando.
 
 "O cupom nao imprime"
     - No computador que esta vendendo, abra http://localhost:9123/status

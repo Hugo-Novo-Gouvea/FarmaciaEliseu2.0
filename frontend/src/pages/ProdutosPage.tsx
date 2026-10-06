@@ -60,7 +60,7 @@ export function ProdutosPage() {
       api={produtosApi}
       emptyInput={emptyInput}
       toInput={toInput}
-      searchKey="descricao"
+      searchKeys={['descricao', 'codigoBarras']}
     />
   )
 }
