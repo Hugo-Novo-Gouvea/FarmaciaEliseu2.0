@@ -1,6 +1,7 @@
 using FarmaciaEliseu.Api.Data;
 using FarmaciaEliseu.Api.DTOs;
 using FarmaciaEliseu.Api.Models;
+using FarmaciaEliseu.Api.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -190,7 +191,7 @@ public class ItensReceberController : ControllerBase
 
             var novoMovimento = new Movimento
             {
-                CodigoMovimento = 0,
+                CodigoMovimento = CodigoMovimentoGerador.Gerar(),
                 ClientesId = clienteId,
                 ClientesNome = cliente?.Nome ?? movimentos[0].ClientesNome,
                 FuncionariosId = funcionario!.FuncionariosId,

@@ -5,11 +5,12 @@ using FarmaciaEliseu.Api.DTOs;
 namespace FarmaciaEliseu.Api.Services;
 
 // Gera o cupom/recibo em ESC/POS (bytes crus, Base64) para impressoras
-// térmicas de 40 colunas. Layout e regras de negocio portados do sistema
-// antigo (CupomService de FarmaciaEliseu.Web) para os DTOs deste backend:
-// venda fiada (DataPagamento nula) esconde os valores dos itens/subtotal e
-// mostra "APRAZO" no lugar. Ainda nao esta ligado a nenhum endpoint/tela —
-// so o gerador do modelo, os pontos de impressao entram depois.
+// térmicas de 40 colunas. Layout portado do sistema antigo (CupomService de
+// FarmaciaEliseu.Web) para os DTOs deste backend.
+//
+// Quem decide se o dinheiro sai impresso é só o "Informar valor" da tela de
+// venda (informarValor). Ser fiado nao esconde mais valor nenhum: isso so
+// muda a linha PAGAMENTO.
 public class CupomService
 {
     // Largura típica de bobina 40 colunas
@@ -135,9 +136,11 @@ public class CupomService
                 }
                 else
                 {
-                    // Fiado esconde o valor do item e mostra APRAZO no lugar.
-                    string valorExibido = isFiado ? "  APRAZO" : Money(item.PrecoTotalDiaVenda ?? 0);
-                    linha = string.Concat(inicioLinha, " ", FitRight(valorExibido, 8));
+                    // Quem manda no dinheiro impresso é só o "Informar valor"
+                    // da tela de venda. Antes o fiado trocava todo valor por
+                    // APRAZO mesmo com "Sim" marcado, e aí o operador pedia o
+                    // valor e a notinha saía sem ele.
+                    linha = string.Concat(inicioLinha, " ", FitRight(Money(item.PrecoTotalDiaVenda ?? 0), 8));
                 }
                 parts.Add(Encoding.ASCII.GetBytes(Line(linha)));
             }
@@ -156,18 +159,15 @@ public class CupomService
             var descontoTotal = venda.DescontoTotal ?? 0;
 
             // O desconto sempre aparece quando existe, inclusive no fiado: o
-            // cliente precisa ver o abatimento que foi dado. Só o TOTAL fica
-            // como APRAZO no fiado.
+            // cliente precisa ver o abatimento que foi dado.
             if (descontoTotal > 0)
             {
                 parts.Add(Encoding.ASCII.GetBytes(Line(RightLine("SUBTOTAL: " + Money(valorTotal + descontoTotal)))));
                 parts.Add(Encoding.ASCII.GetBytes(Line(RightLine("DESCONTO: -" + Money(descontoTotal)))));
             }
 
-            string totalFinalTexto = isFiado ? "APRAZO" : Money(valorTotal);
-
             parts.Add(boldOn);
-            parts.Add(Encoding.ASCII.GetBytes(Line(RightLine("TOTAL A PAGAR: " + totalFinalTexto))));
+            parts.Add(Encoding.ASCII.GetBytes(Line(RightLine("TOTAL A PAGAR: " + Money(valorTotal)))));
             parts.Add(boldOff);
         }
 
@@ -210,9 +210,15 @@ public class CupomService
     {
         s ??= "";
         string n = s.Normalize(NormalizationForm.FormD);
-        var arr = n.Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray();
-        var ascii = new string(arr);
-        // Remove caracteres estranhos que a impressora pode não entender
-        return new string(ascii.Select(c => c <= 0x7F ? c : '?').ToArray());
+        var semAcento = new string(
+            n.Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
+
+        // Caractere de controle vira espaço e as pontas caem fora. 787 produtos
+        // do cadastro real terminam em CR+LF na descrição: se esses bytes
+        // chegassem na impressora, ela quebrava a linha no meio do item e a
+        // quantidade ficava sozinha na linha de cima, sem o produto do lado.
+        // O cadastro é do cliente e não se mexe nele — a limpeza é aqui.
+        var limpo = semAcento.Select(c => c < 0x20 || c == 0x7F ? ' ' : c > 0x7F ? '?' : c).ToArray();
+        return new string(limpo).Trim();
     }
 }

@@ -38,10 +38,10 @@ import { vendasApi } from '../api/vendas'
 import type { Cliente } from '../types/Cliente'
 import type { Funcionario } from '../types/Funcionario'
 import type { Produto } from '../types/Produto'
-import type { FormaPagamento, ItemCarrinho } from '../types/Venda'
+import type { FormaPagamento, ItemCarrinho, TipoDesconto } from '../types/Venda'
 import { formatMoney } from '../utils/format'
 import { getErrorMessage } from '../utils/errors'
-import { calcularDescontoItem, calcularTotalItem } from '../utils/carrinho'
+import { calcularBrutoItem, calcularDescontoItem, calcularTotalItem } from '../utils/carrinho'
 import { BuscaProdutoModal } from '../components/BuscaProdutoModal'
 import { ItemAvulsoDialog } from '../components/ItemAvulsoDialog'
 import { EditarItemCarrinhoDialog } from '../components/EditarItemCarrinhoDialog'
@@ -50,6 +50,9 @@ import { perguntarEImprimir } from '../printing/perguntarEImprimir'
 
 const CLIENTE_AVULSO_ID = 1
 const PRODUTO_AVULSO_ID = 1
+
+// Trunca para centavos inteiros, que é a única precisão que a farmácia cobra.
+const emCentavos = (v: number) => Math.round(v * 100) / 100
 
 let proximaChave = 1
 
@@ -66,13 +69,14 @@ export function VenderPage() {
 
   const [codigoBarras, setCodigoBarras] = useState('')
   const [quantidade, setQuantidade] = useState('1')
+  // Desconto da linha que está sendo digitada: é o terceiro passo do fluxo
+  // (produto -> Enter -> quantidade -> Enter -> desconto -> Enter -> entra na tabela).
+  const [descontoInput, setDescontoInput] = useState('')
+  const [descontoTipo, setDescontoTipo] = useState<'fixo' | 'percentual'>('fixo')
   // Produto lido pelo leitor, esperando a quantidade antes de entrar no carrinho.
   const [produtoPendente, setProdutoPendente] = useState<Produto | null>(null)
   const [carrinho, setCarrinho] = useState<ItemCarrinho[]>([])
   const [chaveEditando, setChaveEditando] = useState<string | null>(null)
-
-  const [descontoGeralTipo, setDescontoGeralTipo] = useState<'valor' | 'percentual'>('valor')
-  const [descontoGeralInput, setDescontoGeralInput] = useState('')
 
   const [buscaAberta, setBuscaAberta] = useState(false)
   const [buscaTermo, setBuscaTermo] = useState('')
@@ -88,6 +92,7 @@ export function VenderPage() {
 
   const codigoBarrasRef = useRef<HTMLInputElement>(null)
   const quantidadeRef = useRef<HTMLInputElement>(null)
+  const descontoRef = useRef<HTMLInputElement>(null)
 
   // Começa sem cliente selecionado de propósito: se já viesse preenchido, é
   // fácil esquecer de trocar e lançar a venda no cliente errado.
@@ -98,9 +103,15 @@ export function VenderPage() {
 
   const clienteAvulso = clientes.find((c) => c.clientesId === CLIENTE_AVULSO_ID) ?? null
 
-  const adicionarAoCarrinho = (produto: Produto, qtd: number) => {
+  const adicionarAoCarrinho = (produto: Produto, qtd: number, tipo: TipoDesconto, valor: number) => {
     setCarrinho((prev) => {
-      const existente = prev.find((item) => item.produtosId === produto.produtosId)
+      // Só junta na mesma linha quando nenhum dos dois lados tem desconto.
+      // Com desconto, somar as quantidades perderia o abatimento de uma das
+      // leituras — então cada leitura vira a sua própria linha.
+      const existente =
+        tipo === 'nenhum'
+          ? prev.find((item) => item.produtosId === produto.produtosId && item.descontoTipo === 'nenhum')
+          : undefined
       if (existente) {
         return prev.map((item) =>
           item.chave === existente.chave ? { ...item, quantidade: item.quantidade + qtd } : item,
@@ -115,8 +126,8 @@ export function VenderPage() {
           codigoProduto: produto.codigoProduto,
           quantidade: qtd,
           precoUnitario: produto.precoVenda ?? 0,
-          descontoTipo: 'nenhum',
-          descontoValor: 0,
+          descontoTipo: tipo,
+          descontoValor: valor,
         },
       ]
     })
@@ -184,18 +195,34 @@ export function VenderPage() {
   const prepararProduto = (produto: Produto) => {
     setProdutoPendente(produto)
     setQuantidade('1')
+    setDescontoInput('')
     setTimeout(() => {
       quantidadeRef.current?.focus()
       quantidadeRef.current?.select()
     }, 0)
   }
 
+  // Passo 2 -> 3 do fluxo: confirmada a quantidade, o foco vai para o desconto
+  // em vez de já jogar o item na tabela.
+  const irParaDesconto = () => {
+    if (!produtoPendente) return
+    descontoRef.current?.focus()
+    descontoRef.current?.select()
+  }
+
   const confirmarProdutoPendente = () => {
     if (!produtoPendente) return
-    adicionarAoCarrinho(produtoPendente, Math.max(1, Number(quantidade) || 1))
+    const valorDesconto = Math.max(0, Number(descontoInput) || 0)
+    adicionarAoCarrinho(
+      produtoPendente,
+      Math.max(1, Number(quantidade) || 1),
+      valorDesconto > 0 ? descontoTipo : 'nenhum',
+      valorDesconto,
+    )
     setProdutoPendente(null)
     setCodigoBarras('')
     setQuantidade('1')
+    setDescontoInput('')
     codigoBarrasRef.current?.focus()
   }
 
@@ -205,17 +232,18 @@ export function VenderPage() {
     prepararProduto(produto)
   }
 
-  const totalBruto = carrinho.reduce((soma, item) => soma + calcularTotalItem(item), 0)
-  const descontoDosItens = carrinho.reduce((soma, item) => soma + calcularDescontoItem(item), 0)
-
-  const descontoGeralBruto =
-    descontoGeralTipo === 'percentual'
-      ? (totalBruto * (Number(descontoGeralInput) || 0)) / 100
-      : Number(descontoGeralInput) || 0
-  const descontoGeral = Math.min(Math.max(descontoGeralBruto, 0), totalBruto)
-
-  const total = totalBruto - descontoGeral
-  const descontoTotalGeral = descontoDosItens + descontoGeral
+  // Todo desconto da venda agora é desconto de linha, informado no próprio
+  // fluxo de entrada do produto. Arredondar linha a linha aqui (e não só no
+  // final) faz o total da tela ser exatamente o que vai para o banco e para o
+  // cupom — com desconto percentual a conta sai com fração de centavo.
+  const linhas = carrinho.map((item) => {
+    const bruto = emCentavos(calcularBrutoItem(item))
+    const liquido = emCentavos(calcularTotalItem(item))
+    return { bruto, liquido, desconto: emCentavos(bruto - liquido) }
+  })
+  const subtotal = linhas.reduce((soma, l) => soma + l.bruto, 0)
+  const total = linhas.reduce((soma, l) => soma + l.liquido, 0)
+  const descontoTotalGeral = linhas.reduce((soma, l) => soma + l.desconto, 0)
 
   const finalizarVenda = async () => {
     setErro(null)
@@ -235,17 +263,9 @@ export function VenderPage() {
 
     setFinalizando(true)
     try {
-      // O desconto geral é distribuído proporcionalmente entre os itens, com a
-      // sobra de centavos no último. Sem isso, a soma dos itens não bateria com
-      // o valor_total da venda — e Contas a Receber soma itens enquanto a tela
-      // Início soma vendas, então os dois passariam a divergir.
-      const totaisComDesconto = carrinho.map((item) =>
-        totalBruto > 0 ? (calcularTotalItem(item) * total) / totalBruto : 0,
-      )
-      const arredondados = totaisComDesconto.map((v) => Math.round(v * 100) / 100)
-      const sobra = Math.round((total - arredondados.reduce((s, v) => s + v, 0)) * 100) / 100
-      if (arredondados.length > 0) arredondados[arredondados.length - 1] += sobra
-
+      // Vai para o banco exatamente o mesmo valor por linha que a tela mostra:
+      // Contas a Receber soma itens enquanto a tela Início soma vendas, então
+      // qualquer centavo de diferença faria as duas divergirem.
       const resultado = await vendasApi.criar({
         clientesId: clienteSelecionado.clientesId,
         funcionariosId: Number(funcionarioId),
@@ -257,7 +277,7 @@ export function VenderPage() {
           quantidade: item.quantidade,
           // Preço unitário já líquido de desconto, para o total gravado
           // (quantidade * precoUnitario) bater com o valor cobrado de fato.
-          precoUnitario: arredondados[i] / item.quantidade,
+          precoUnitario: linhas[i].liquido / item.quantidade,
         })),
       })
 
@@ -266,8 +286,8 @@ export function VenderPage() {
       setClienteSelecionado(null)
       setFuncionarioId('')
       setFormaPagamento('marcar')
-      setDescontoGeralInput('')
-      setDescontoGeralTipo('valor')
+      setDescontoInput('')
+      setDescontoTipo('fixo')
       setProdutoPendente(null)
 
       await perguntarEImprimir(resultado.movimentosId, informarValor === 'sim')
@@ -401,12 +421,37 @@ export function VenderPage() {
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault()
-                confirmarProdutoPendente()
+                irParaDesconto()
               }
             }}
             size="small"
             sx={{ width: 100 }}
           />
+          <TextField
+            inputRef={descontoRef}
+            label="Desconto"
+            type="number"
+            value={descontoInput}
+            onChange={(e) => setDescontoInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                confirmarProdutoPendente()
+              }
+            }}
+            placeholder="0"
+            size="small"
+            sx={{ width: 110 }}
+          />
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            value={descontoTipo}
+            onChange={(_, v) => v && setDescontoTipo(v)}
+          >
+            <ToggleButton value="fixo">R$</ToggleButton>
+            <ToggleButton value="percentual">%</ToggleButton>
+          </ToggleButtonGroup>
           <Button
             variant="contained"
             startIcon={<AddIcon />}
@@ -422,7 +467,7 @@ export function VenderPage() {
 
         <Typography variant="body2" sx={{ mb: 2 }} color={produtoPendente ? 'primary.main' : 'text.secondary'}>
           {produtoPendente
-            ? `Lido: ${produtoPendente.descricao} — informe a quantidade e aperte Enter.`
+            ? `Lido: ${produtoPendente.descricao} — Enter na quantidade, Enter no desconto e o item entra na tabela.`
             : 'Passe o leitor no código de barras (ou digite o nome e aperte Enter).'}
         </Typography>
 
@@ -474,30 +519,10 @@ export function VenderPage() {
       </Paper>
 
       <Box sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <TextField
-            label="Desconto"
-            type="number"
-            size="small"
-            value={descontoGeralInput}
-            onChange={(e) => setDescontoGeralInput(e.target.value)}
-            sx={{ width: 120 }}
-          />
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            value={descontoGeralTipo}
-            onChange={(_, v) => v && setDescontoGeralTipo(v)}
-          >
-            <ToggleButton value="valor">R$</ToggleButton>
-            <ToggleButton value="percentual">%</ToggleButton>
-          </ToggleButtonGroup>
-        </Box>
-
         {descontoTotalGeral > 0 && (
           <Box sx={{ textAlign: 'right' }}>
             <Typography variant="body2" color="text.secondary">
-              Subtotal: {formatMoney(totalBruto + descontoDosItens)}
+              Subtotal: {formatMoney(subtotal)}
             </Typography>
             <Typography variant="body2" color="text.secondary">
               Desconto total: -{formatMoney(descontoTotalGeral)}

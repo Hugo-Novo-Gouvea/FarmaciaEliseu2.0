@@ -2,6 +2,7 @@ using FarmaciaEliseu.Api.Data;
 using FarmaciaEliseu.Api.DTOs;
 using FarmaciaEliseu.Api.Mapping;
 using FarmaciaEliseu.Api.Models;
+using FarmaciaEliseu.Api.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -74,7 +75,7 @@ public class VendasController : ControllerBase
 
         var movimento = new Movimento
         {
-            CodigoMovimento = 0,
+            CodigoMovimento = CodigoMovimentoGerador.Gerar(),
             ClientesId = cliente.ClientesId,
             ClientesNome = cliente.Nome,
             FuncionariosId = funcionario.FuncionariosId,
