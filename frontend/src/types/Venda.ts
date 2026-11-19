@@ -1,5 +1,4 @@
 export type FormaPagamento = 'dinheiro' | 'marcar'
-export type TipoDesconto = 'nenhum' | 'percentual' | 'fixo'
 
 export interface ItemCarrinho {
   chave: string
@@ -8,8 +7,8 @@ export interface ItemCarrinho {
   codigoProduto: string | null
   quantidade: number
   precoUnitario: number
-  descontoTipo: TipoDesconto
-  descontoValor: number
+  // A farmácia só trabalha com desconto em porcentagem (0 = sem desconto).
+  descontoPercentual: number
 }
 
 export interface VendaItemInput {

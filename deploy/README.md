@@ -1,113 +1,68 @@
-# Implantação em produção (Serviços do Windows)
+# Implantação
 
-Este guia deixa o sistema rodando sozinho todo dia — sem precisar abrir
-terminal nenhum, reiniciando automaticamente se travar ou se o computador
-reiniciar. Todos os scripts abaixo são PowerShell (`.ps1`).
+O sistema chega ao cliente num **pacote no pendrive**. O pacote é
+self-contained: o servidor da farmácia não precisa ter .NET nem Node instalados.
 
-Existem **duas máquinas diferentes** envolvidas:
-
-- **O "servidor"**: o único computador que roda o banco PostgreSQL + o
-  backend (API e a tela). Só precisa ser feito nessa máquina.
-- **Cada estação de venda**: todo computador que tem uma impressora térmica
-  conectada precisa do agente de impressão. Inclui o próprio servidor, se
-  ele também vender.
-
-## 1. No servidor (banco + backend)
-
-### 1.1. Publicar
-
-Da raiz do repositório:
+## 1. Gerar o pacote (na máquina de desenvolvimento)
 
 ```powershell
-deploy\publish.ps1
+powershell -ExecutionPolicy Bypass -File deploy\gerar-pacote.ps1
 ```
 
-Isso builda o backend (.NET) **e** o front-end (React) juntos — o backend
-publicado já serve a tela sozinho, num único processo/porta (5080). Também
-publica o print-agent (útil se este servidor também for vender). Tudo vai
-para `C:\FarmaciaEliseu\`.
+O script compila a tela, publica o backend e o agente de impressão
+(`win-x64`, self-contained) e junta tudo com os scripts de `instalador/`. O
+resultado vai para `PARA-O-PENDRIVE/`, que fica fora do git:
 
-### 1.2. Configurar a senha do banco (uma vez só)
-
-```powershell
-copy backend\FarmaciaEliseu.Api\appsettings.Production.json.example C:\FarmaciaEliseu\backend\appsettings.Production.json
-notepad C:\FarmaciaEliseu\backend\appsettings.Production.json
+```
+PARA-O-PENDRIVE/
+  FarmaciaEliseu-Instalacao.zip    <- tudo que vai para o servidor
+  LEIA-ME-INSTALACAO.txt           <- passo a passo para quem instala
 ```
 
-Troque `COLOQUE_A_SENHA_AQUI` pela senha real do PostgreSQL. Esse arquivo
-fica só nesta máquina — nunca é enviado pro git (já está no `.gitignore`).
+**Gere de novo a cada mudança de código antes de ir ao cliente.** O zip não se
+atualiza sozinho, e já foi levada uma versão desatualizada por isso. Para
+conferir, a data do `backend\FarmaciaEliseu.Api.dll` dentro do zip tem que
+ser a do último build.
 
-### 1.3. Criar o Serviço do Windows do backend
+A senha do banco nunca entra no pacote: o script remove qualquer
+`appsettings.Production.json`.
 
-Como **Administrador**:
+## 2. Instalar / atualizar (no cliente)
 
-```powershell
-deploy\install-backend-service.ps1
-```
+O passo a passo para quem está no balcão é o
+[instalador/LEIA-ME-INSTALACAO.txt](instalador/LEIA-ME-INSTALACAO.txt). Resumo:
 
-Confirma que funcionou abrindo `http://localhost:5080` (ou pelo IP da rede,
-tipo `http://192.168.x.x:5080`, de outro computador).
-
-### 1.4. Backup automático do banco (uma vez só a configuração)
-
-```powershell
-deploy\configurar-pgpass.ps1     # pede a senha do banco uma vez, guarda localmente
-deploy\install-backup-task.ps1   # agenda o backup diário (23:30 por padrão)
-```
-
-Os backups ficam em `C:\FarmaciaEliseu\backups\` (mantém os últimos 30 dias
-por padrão). Pra testar na hora: `Start-ScheduledTask -TaskName FarmaciaEliseuBackupBanco`.
-
-## 2. Em cada estação com impressora térmica
-
-1. Configure a impressora térmica como **impressora padrão** do Windows
-   nessa máquina.
-2. Se for uma máquina diferente do servidor: copie a pasta
-   `C:\FarmaciaEliseu\print-agent` (gerada no passo 1.1) pra essa máquina, no
-   mesmo caminho. Ou rode `deploy\publish.ps1` direto nela, se tiver o
-   repositório clonado lá também.
-3. Como **Administrador**:
-   ```powershell
-   deploy\install-print-agent-service.ps1
-   ```
-4. Confirme abrindo `http://localhost:9123/status` **nessa mesma máquina** —
-   deve responder com o nome da impressora padrão detectada.
-
-## 3. Acessando o sistema no dia a dia
-
-Depois de tudo isso, qualquer computador da rede acessa o sistema pelo
-navegador em `http://<IP-do-servidor>:5080` — não precisa mais rodar
-`npm run dev` nem `dotnet run` em lugar nenhum.
-
-## Atualizando o sistema depois (nova versão do código)
-
-```powershell
-deploy\publish.ps1
-Restart-Service FarmaciaEliseuBackend
-```
-
-Se o print-agent também mudou, publique e reinicie o serviço dele também em
-cada estação (`Restart-Service FarmaciaEliseuPrintAgent`).
-
-## Scripts desta pasta
-
-| Script | Onde rodar | Precisa Administrador? |
+| Onde | Script (como Administrador) | O que faz |
 |---|---|---|
-| `publish.ps1` | Servidor (e cada estação, se publicar localmente) | Não |
-| `install-backend-service.ps1` | Só no servidor | Sim |
-| `install-print-agent-service.ps1` | Cada estação com impressora | Sim |
-| `configurar-pgpass.ps1` | Só no servidor, uma vez | Sim |
-| `install-backup-task.ps1` | Só no servidor, uma vez | Sim |
-| `backup-database.ps1` | Chamado automaticamente pela tarefa agendada | Não |
-| `uninstall-services.ps1` | Onde precisar desinstalar/reinstalar | Sim |
+| Servidor (tem o PostgreSQL) | `instalar-servidor.ps1` | Pede e testa os dados do banco, copia para `C:\FarmaciaEliseu`, cria o serviço `FarmaciaEliseuBackend` (porta 5080), libera o firewall e agenda o backup diário (`FarmaciaEliseuBackupBanco`, 23:30). |
+| Cada PC com impressora térmica | `instalar-impressora.ps1` | Cria o serviço `FarmaciaEliseuPrintAgent` (porta 9123), que imprime na impressora padrão do Windows. |
+| Onde precisar | `desinstalar.ps1` | Remove serviços, tarefa e regra de firewall. Não toca no banco nem nos backups. |
 
-## Verificando se está tudo rodando
+Numa **atualização**, basta rodar o mesmo `instalar-servidor.ps1` com a pasta
+nova. Ele para os serviços (inclusive o agente de impressão, se o servidor
+também imprimir), troca os arquivos, religa e reaproveita a senha do banco já
+configurada.
+
+### Cuidados que já deram problema no cliente
+
+- O banco de produção se chama **`farmaciaEliseu`** (`f` minúsculo). O
+  PostgreSQL diferencia maiúsculas.
+- Extraia o zip **no disco**, não rode direto do pendrive.
+- Ao atualizar, apague a `C:\FarmaciaEliseu-Instalacao` antiga antes de
+  extrair a nova: o "Extrair tudo" do Windows só sobrescreve e deixa arquivos
+  velhos para trás.
+- Nunca apague `C:\FarmaciaEliseu` (sem `-Instalacao`): é o sistema instalado,
+  com a configuração do banco e a pasta de backups.
+
+## 3. Conferir se está rodando
 
 ```powershell
-Get-Service FarmaciaEliseuBackend       # no servidor
-Get-Service FarmaciaEliseuPrintAgent    # em cada estação com impressora
-Get-ScheduledTask FarmaciaEliseuBackupBanco   # no servidor
+Get-Service FarmaciaEliseuBackend, FarmaciaEliseuPrintAgent
+Get-ScheduledTask FarmaciaEliseuBackupBanco
 ```
 
-Logs de erro dos serviços aparecem no **Visualizador de Eventos do Windows**
-(Log de Aplicativos).
+- Sistema: `http://<ip-do-servidor>:5080`
+- Agente de impressão (no próprio PC): `http://localhost:9123/status`
+- Erros dos serviços: Visualizador de Eventos → Logs do Windows → Aplicativo.
+  Se a instalação falhar, o instalador grava o diagnóstico em
+  `C:\FarmaciaEliseu\erro-diagnostico.txt`.

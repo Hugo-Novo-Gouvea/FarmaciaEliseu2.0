@@ -18,16 +18,14 @@ publish/
 backups/
 
 # Configuração de produção com a connection string real (nunca comitar
-# senha) — copiar appsettings.Production.json.example e preencher na
-# máquina de produção.
+# senha). O instalador cria esse arquivo na máquina do cliente.
 backend/**/appsettings.Production.json
 
 # IDE
 .vs/
 .vscode/
 
-# Pacote de instalacao gerado (self-contained, ~220 MB)
-pacote-instalacao/
+# Pacote de instalação gerado por deploy/gerar-pacote.ps1 (~100 MB)
 FarmaciaEliseu-Instalacao*.zip
 PARA-O-PENDRIVE/
 PARA-O-PENDRIVE.zip

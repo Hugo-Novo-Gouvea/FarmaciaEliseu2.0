@@ -42,10 +42,13 @@ public class ClientesController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<ClienteDto>> Create(ClienteCreateDto dto)
     {
+        // O nome é o único dado que a farmácia exige de um cliente.
+        if (string.IsNullOrWhiteSpace(dto.Nome)) return BadRequest("Informe o nome do cliente.");
+
         var now = DateTime.Now;
         var cliente = new Cliente
         {
-            Nome = dto.Nome,
+            Nome = dto.Nome.Trim(),
             Endereco = dto.Endereco,
             Rg = dto.Rg,
             Cpf = dto.Cpf,
@@ -67,10 +70,12 @@ public class ClientesController : ControllerBase
     [HttpPut("{id:int}")]
     public async Task<IActionResult> Update(int id, ClienteUpdateDto dto)
     {
+        if (string.IsNullOrWhiteSpace(dto.Nome)) return BadRequest("Informe o nome do cliente.");
+
         var cliente = await _context.Clientes.FirstOrDefaultAsync(c => c.ClientesId == id);
         if (cliente is null) return NotFound();
 
-        cliente.Nome = dto.Nome;
+        cliente.Nome = dto.Nome.Trim();
         cliente.Endereco = dto.Endereco;
         cliente.Rg = dto.Rg;
         cliente.Cpf = dto.Cpf;

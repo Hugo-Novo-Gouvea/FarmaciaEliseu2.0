@@ -19,13 +19,9 @@ Sem esse agente, o navegador não tem como enviar bytes crus para a impressora
 
 1. Configure a impressora térmica como **impressora padrão** do Windows nessa
    máquina (Painel de Controle → Dispositivos e Impressoras).
-2. Publique e instale como serviço (roda sozinho, inicia com o Windows,
-   reinicia se travar) — veja **`deploy/README.md`** na raiz do repositório
-   para o passo a passo completo. Resumo:
-   ```
-   deploy\publish.ps1
-   deploy\install-print-agent-service.ps1   # como Administrador
-   ```
+2. Instale como serviço (roda sozinho, inicia com o Windows, reinicia se
+   travar) com o `instalar-impressora.ps1` do pacote de instalação — passo a
+   passo na Parte 2 de `deploy/instalador/LEIA-ME-INSTALACAO.txt`.
 3. Confirme que está funcionando abrindo `http://localhost:9123/status` no
    navegador daquele PC — deve responder com o nome da impressora padrão
    detectada.
@@ -44,8 +40,5 @@ Para desenvolvimento local (sem instalar serviço), `dotnet run` dentro de
 
 - Só funciona em Windows (usa a API de impressão nativa do Windows).
 - Só imprime formato RAW/ESC/POS — não é para impressoras comuns (A4).
-- Não testado ainda com uma impressora térmica física de verdade neste
-  ambiente de desenvolvimento; validado com o simulador "Microsoft Print to
-  PDF" (confirma que o fluxo todo — HTTP, CORS, chamada Win32 — funciona sem
-  travar; falta confirmar a impressão em papel real numa estação com a
-  impressora conectada).
+- Na máquina de desenvolvimento não há impressora térmica: lá ele é testado
+  com o "Microsoft Print to PDF" como impressora padrão.

@@ -5,12 +5,12 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  MenuItem,
+  InputAdornment,
   TextField,
   Typography,
 } from '@mui/material'
-import type { ItemCarrinho, TipoDesconto } from '../types/Venda'
-import { calcularBrutoItem, calcularDescontoItem, calcularTotalItem } from '../utils/carrinho'
+import type { ItemCarrinho } from '../types/Venda'
+import { calcularBrutoItem, calcularDescontoItem, calcularTotalItem, limitarPercentual } from '../utils/carrinho'
 import { formatMoney } from '../utils/format'
 
 interface EditarItemCarrinhoDialogProps {
@@ -22,15 +22,13 @@ interface EditarItemCarrinhoDialogProps {
 export function EditarItemCarrinhoDialog({ item, onClose, onConfirmar }: EditarItemCarrinhoDialogProps) {
   const [quantidade, setQuantidade] = useState('1')
   const [precoUnitario, setPrecoUnitario] = useState('0')
-  const [descontoTipo, setDescontoTipo] = useState<TipoDesconto>('nenhum')
-  const [descontoValor, setDescontoValor] = useState('0')
+  const [descontoPercentual, setDescontoPercentual] = useState('')
 
   useEffect(() => {
     if (item) {
       setQuantidade(String(item.quantidade))
       setPrecoUnitario(String(item.precoUnitario))
-      setDescontoTipo(item.descontoTipo)
-      setDescontoValor(String(item.descontoValor))
+      setDescontoPercentual(item.descontoPercentual > 0 ? String(item.descontoPercentual) : '')
     }
   }, [item])
 
@@ -40,16 +38,14 @@ export function EditarItemCarrinhoDialog({ item, onClose, onConfirmar }: EditarI
     ...item,
     quantidade: Math.max(1, Number(quantidade) || 1),
     precoUnitario: Math.max(0, Number(precoUnitario) || 0),
-    descontoTipo,
-    descontoValor: Math.max(0, Number(descontoValor) || 0),
+    descontoPercentual: limitarPercentual(Number(descontoPercentual) || 0),
   }
 
   const handleConfirmar = () => {
     onConfirmar(item.chave, {
       quantidade: preview.quantidade,
       precoUnitario: preview.precoUnitario,
-      descontoTipo: preview.descontoTipo,
-      descontoValor: preview.descontoTipo === 'nenhum' ? 0 : preview.descontoValor,
+      descontoPercentual: preview.descontoPercentual,
     })
   }
 
@@ -76,25 +72,17 @@ export function EditarItemCarrinhoDialog({ item, onClose, onConfirmar }: EditarI
           fullWidth
         />
         <TextField
-          select
           label="Desconto"
-          value={descontoTipo}
-          onChange={(e) => setDescontoTipo(e.target.value as TipoDesconto)}
+          type="number"
+          value={descontoPercentual}
+          onChange={(e) => setDescontoPercentual(e.target.value)}
+          placeholder="0"
+          slotProps={{
+            input: { endAdornment: <InputAdornment position="end">%</InputAdornment> },
+            htmlInput: { min: 0, max: 100 },
+          }}
           fullWidth
-        >
-          <MenuItem value="nenhum">Sem desconto</MenuItem>
-          <MenuItem value="percentual">Percentual (%)</MenuItem>
-          <MenuItem value="fixo">Valor fixo (R$)</MenuItem>
-        </TextField>
-        {descontoTipo !== 'nenhum' && (
-          <TextField
-            label={descontoTipo === 'percentual' ? 'Desconto (%)' : 'Desconto (R$)'}
-            type="number"
-            value={descontoValor}
-            onChange={(e) => setDescontoValor(e.target.value)}
-            fullWidth
-          />
-        )}
+        />
 
         <Typography variant="body2" color="text.secondary">
           Bruto: {formatMoney(calcularBrutoItem(preview))}

@@ -31,7 +31,7 @@ import { funcionariosApi } from '../api/funcionarios'
 import type { ItemPendente } from '../types/ItemReceber'
 import type { Cliente } from '../types/Cliente'
 import type { Funcionario } from '../types/Funcionario'
-import { formatDateTime, formatMoney } from '../utils/format'
+import { emCentavos, formatDateTime, formatMoney } from '../utils/format'
 import { getErrorMessage } from '../utils/errors'
 import { perguntarEImprimir } from '../printing/perguntarEImprimir'
 
@@ -88,16 +88,18 @@ export function ContasAReceberPage() {
   useEffect(carregar, [cliente])
 
   const itensSelecionados = items.filter((item) => selecionados.has(item.ipmId))
-  const totalSelecionado = itensSelecionados.reduce((soma, item) => soma + (item.precoTotalDiaVenda ?? 0), 0)
-  const totalDaPagina = items.reduce((soma, item) => soma + (item.precoTotalDiaVenda ?? 0), 0)
+  const totalSelecionado = emCentavos(itensSelecionados.reduce((soma, item) => soma + (item.precoTotalDiaVenda ?? 0), 0))
+  const totalDaPagina = emCentavos(items.reduce((soma, item) => soma + (item.precoTotalDiaVenda ?? 0), 0))
 
   // A baixa acontece no nível da VENDA: escolher um item envolve a venda
   // inteira dele, e o que não foi pago vira "Resto de Conta".
   const vendasEnvolvidas = new Set(itensSelecionados.map((item) => item.movimentosId))
-  const totalDasVendas = items
-    .filter((item) => vendasEnvolvidas.has(item.movimentosId))
-    .reduce((soma, item) => soma + (item.precoTotalDiaVenda ?? 0), 0)
-  const viraRestoDeConta = Math.max(totalDasVendas - totalSelecionado, 0)
+  const totalDasVendas = emCentavos(
+    items
+      .filter((item) => vendasEnvolvidas.has(item.movimentosId))
+      .reduce((soma, item) => soma + (item.precoTotalDiaVenda ?? 0), 0),
+  )
+  const viraRestoDeConta = emCentavos(Math.max(totalDasVendas - totalSelecionado, 0))
 
   const alternarSelecao = (item: ItemPendente) => {
     setSelecionados((prev) => {

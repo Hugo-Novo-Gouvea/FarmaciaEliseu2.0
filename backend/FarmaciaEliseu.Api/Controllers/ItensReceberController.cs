@@ -91,7 +91,14 @@ public class ItensReceberController : ControllerBase
             return BadRequest("Selecione ao menos um item.");
         }
 
-        if (dto.ValorPago <= 0)
+        // Tudo em centavos. A tela soma os itens em ponto flutuante (22,99 + 36,44
+        // + 8,99 chega como 68,41999999999999) e o banco antigo tem itens com 4
+        // casas (320,6345). Sem arredondar, quitar a conta inteira deixava um
+        // "Resto de Conta" fantasma de R$ 0,00 em aberto - ou era recusado como
+        // "maior que o total", dependendo do lado para onde a conta errava.
+        var valorPago = Math.Round(dto.ValorPago, 2, MidpointRounding.AwayFromZero);
+
+        if (valorPago <= 0)
         {
             return BadRequest("O valor pago deve ser maior que zero.");
         }
@@ -138,14 +145,15 @@ public class ItensReceberController : ControllerBase
             .AsNoTracking()
             .Where(i => movimentosIds.Contains(i.MovimentosId!.Value))
             .SumAsync(i => (decimal?)i.PrecoTotalDiaVenda) ?? 0;
+        var totalEmCentavos = Math.Round(valorTotalDasVendas, 2, MidpointRounding.AwayFromZero);
 
-        if (dto.ValorPago > valorTotalDasVendas)
+        if (valorPago > totalEmCentavos)
         {
             await transaction.RollbackAsync();
             return BadRequest("O valor pago não pode ser maior que o total das vendas envolvidas.");
         }
 
-        var valorRestante = valorTotalDasVendas - dto.ValorPago;
+        var valorRestante = totalEmCentavos - valorPago;
 
         Funcionario? funcionario = null;
         if (valorRestante > 0)
@@ -230,6 +238,6 @@ public class ItensReceberController : ControllerBase
         await transaction.CommitAsync();
 
         return Ok(new QuitarItensResultDto(
-            vendasFechadas, valorTotalDasVendas, dto.ValorPago, Math.Max(valorRestante, 0), novoMovimentoId));
+            vendasFechadas, valorTotalDasVendas, valorPago, Math.Max(valorRestante, 0), novoMovimentoId));
     }
 }

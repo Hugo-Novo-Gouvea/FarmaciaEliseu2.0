@@ -10,6 +10,11 @@ namespace FarmaciaEliseu.Api.Controllers;
 [Route("api/[controller]")]
 public class ProdutosController : ControllerBase
 {
+    // Teto da busca por nome no PDV. Precisa caber todos os produtos de um
+    // mesmo remédio (DIPIRONA tem ~100 no cadastro real); o front avisa
+    // quando o teto é atingido para a pessoa digitar mais do nome.
+    public const int LimiteBuscaPorNome = 200;
+
     private readonly FarmaciaContext _context;
 
     public ProdutosController(FarmaciaContext context)
@@ -56,12 +61,22 @@ public class ProdutosController : ControllerBase
 
         if (!string.IsNullOrWhiteSpace(nome))
         {
-            var termo = nome.Trim();
-            var produtos = await _context.Produtos
-                .AsNoTracking()
-                .Where(p => p.Descricao != null && EF.Functions.ILike(p.Descricao, $"%{termo}%"))
+            // Cada palavra digitada precisa aparecer na descrição, em qualquer
+            // ordem: "dipirona gotas" acha "DIPIRONA SODICA 500MG GOTAS". Só
+            // o nome inteiro de um remédio costuma bater em dezenas de
+            // produtos (DIPIRONA tem ~100 no cadastro do cliente), então a
+            // segunda palavra é o que deixa a lista curta.
+            var palavras = nome.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var consulta = _context.Produtos.AsNoTracking().Where(p => p.Descricao != null);
+            foreach (var palavra in palavras)
+            {
+                var padrao = $"%{palavra}%";
+                consulta = consulta.Where(p => EF.Functions.ILike(p.Descricao!, padrao));
+            }
+
+            var produtos = await consulta
                 .OrderBy(p => p.Descricao)
-                .Take(20)
+                .Take(LimiteBuscaPorNome)
                 .ToListAsync();
             return Ok(produtos.Select(ToDto));
         }

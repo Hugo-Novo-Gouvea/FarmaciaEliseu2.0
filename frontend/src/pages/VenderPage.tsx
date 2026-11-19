@@ -8,6 +8,7 @@ import {
   FormControl,
   FormControlLabel,
   IconButton,
+  InputAdornment,
   InputLabel,
   MenuItem,
   Paper,
@@ -22,8 +23,6 @@ import {
   TableHead,
   TableRow,
   TextField,
-  ToggleButton,
-  ToggleButtonGroup,
   Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
@@ -38,10 +37,10 @@ import { vendasApi } from '../api/vendas'
 import type { Cliente } from '../types/Cliente'
 import type { Funcionario } from '../types/Funcionario'
 import type { Produto } from '../types/Produto'
-import type { FormaPagamento, ItemCarrinho, TipoDesconto } from '../types/Venda'
-import { formatMoney } from '../utils/format'
+import type { FormaPagamento, ItemCarrinho } from '../types/Venda'
+import { emCentavos, formatMoney } from '../utils/format'
 import { getErrorMessage } from '../utils/errors'
-import { calcularBrutoItem, calcularDescontoItem, calcularTotalItem } from '../utils/carrinho'
+import { calcularBrutoItem, calcularTotalItem, limitarPercentual } from '../utils/carrinho'
 import { BuscaProdutoModal } from '../components/BuscaProdutoModal'
 import { ItemAvulsoDialog } from '../components/ItemAvulsoDialog'
 import { EditarItemCarrinhoDialog } from '../components/EditarItemCarrinhoDialog'
@@ -50,9 +49,6 @@ import { perguntarEImprimir } from '../printing/perguntarEImprimir'
 
 const CLIENTE_AVULSO_ID = 1
 const PRODUTO_AVULSO_ID = 1
-
-// Trunca para centavos inteiros, que é a única precisão que a farmácia cobra.
-const emCentavos = (v: number) => Math.round(v * 100) / 100
 
 let proximaChave = 1
 
@@ -69,10 +65,9 @@ export function VenderPage() {
 
   const [codigoBarras, setCodigoBarras] = useState('')
   const [quantidade, setQuantidade] = useState('1')
-  // Desconto da linha que está sendo digitada: é o terceiro passo do fluxo
-  // (produto -> Enter -> quantidade -> Enter -> desconto -> Enter -> entra na tabela).
+  // Desconto (em %) da linha que está sendo digitada: é o terceiro passo do
+  // fluxo (produto -> Enter -> quantidade -> Enter -> desconto -> Enter -> entra na tabela).
   const [descontoInput, setDescontoInput] = useState('')
-  const [descontoTipo, setDescontoTipo] = useState<'fixo' | 'percentual'>('fixo')
   // Produto lido pelo leitor, esperando a quantidade antes de entrar no carrinho.
   const [produtoPendente, setProdutoPendente] = useState<Produto | null>(null)
   const [carrinho, setCarrinho] = useState<ItemCarrinho[]>([])
@@ -103,14 +98,14 @@ export function VenderPage() {
 
   const clienteAvulso = clientes.find((c) => c.clientesId === CLIENTE_AVULSO_ID) ?? null
 
-  const adicionarAoCarrinho = (produto: Produto, qtd: number, tipo: TipoDesconto, valor: number) => {
+  const adicionarAoCarrinho = (produto: Produto, qtd: number, descontoPercentual: number) => {
     setCarrinho((prev) => {
       // Só junta na mesma linha quando nenhum dos dois lados tem desconto.
       // Com desconto, somar as quantidades perderia o abatimento de uma das
       // leituras — então cada leitura vira a sua própria linha.
       const existente =
-        tipo === 'nenhum'
-          ? prev.find((item) => item.produtosId === produto.produtosId && item.descontoTipo === 'nenhum')
+        descontoPercentual === 0
+          ? prev.find((item) => item.produtosId === produto.produtosId && item.descontoPercentual === 0)
           : undefined
       if (existente) {
         return prev.map((item) =>
@@ -126,8 +121,7 @@ export function VenderPage() {
           codigoProduto: produto.codigoProduto,
           quantidade: qtd,
           precoUnitario: produto.precoVenda ?? 0,
-          descontoTipo: tipo,
-          descontoValor: valor,
+          descontoPercentual,
         },
       ]
     })
@@ -143,8 +137,7 @@ export function VenderPage() {
         codigoProduto: null,
         quantidade: qtd,
         precoUnitario: valor,
-        descontoTipo: 'nenhum',
-        descontoValor: 0,
+        descontoPercentual: 0,
       },
     ])
     setItemAvulsoAberto(false)
@@ -212,12 +205,10 @@ export function VenderPage() {
 
   const confirmarProdutoPendente = () => {
     if (!produtoPendente) return
-    const valorDesconto = Math.max(0, Number(descontoInput) || 0)
     adicionarAoCarrinho(
       produtoPendente,
       Math.max(1, Number(quantidade) || 1),
-      valorDesconto > 0 ? descontoTipo : 'nenhum',
-      valorDesconto,
+      limitarPercentual(Number(descontoInput) || 0),
     )
     setProdutoPendente(null)
     setCodigoBarras('')
@@ -287,7 +278,6 @@ export function VenderPage() {
       setFuncionarioId('')
       setFormaPagamento('marcar')
       setDescontoInput('')
-      setDescontoTipo('fixo')
       setProdutoPendente(null)
 
       await perguntarEImprimir(resultado.movimentosId, informarValor === 'sim')
@@ -441,17 +431,12 @@ export function VenderPage() {
             }}
             placeholder="0"
             size="small"
-            sx={{ width: 110 }}
+            sx={{ width: 120 }}
+            slotProps={{
+              input: { endAdornment: <InputAdornment position="end">%</InputAdornment> },
+              htmlInput: { min: 0, max: 100 },
+            }}
           />
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            value={descontoTipo}
-            onChange={(_, v) => v && setDescontoTipo(v)}
-          >
-            <ToggleButton value="fixo">R$</ToggleButton>
-            <ToggleButton value="percentual">%</ToggleButton>
-          </ToggleButtonGroup>
           <Button
             variant="contained"
             startIcon={<AddIcon />}
@@ -485,16 +470,18 @@ export function VenderPage() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {carrinho.map((item) => {
-                const desconto = calcularDescontoItem(item)
+              {carrinho.map((item, i) => {
+                const { desconto, liquido } = linhas[i]
                 return (
                   <TableRow key={item.chave}>
                     <TableCell>{item.descricao}</TableCell>
                     <TableCell>{item.codigoProduto ?? '-'}</TableCell>
                     <TableCell align="right">{item.quantidade}</TableCell>
                     <TableCell align="right">{formatMoney(item.precoUnitario)}</TableCell>
-                    <TableCell align="right">{desconto > 0 ? `-${formatMoney(desconto)}` : '-'}</TableCell>
-                    <TableCell align="right">{formatMoney(calcularTotalItem(item))}</TableCell>
+                    <TableCell align="right">
+                      {desconto > 0 ? `${item.descontoPercentual}% (-${formatMoney(desconto)})` : '-'}
+                    </TableCell>
+                    <TableCell align="right">{formatMoney(liquido)}</TableCell>
                     <TableCell align="right">
                       <IconButton size="small" onClick={() => setChaveEditando(item.chave)} aria-label="editar item">
                         <EditIcon fontSize="small" />
@@ -546,7 +533,12 @@ export function VenderPage() {
         termo={buscaTermo}
         resultados={buscaResultados}
         loading={buscaLoading}
-        onClose={() => setBuscaAberta(false)}
+        onClose={() => {
+          // Fechou sem escolher (Esc): volta para o campo com o termo ainda
+          // digitado, para a pessoa completar o nome e buscar de novo.
+          setBuscaAberta(false)
+          setTimeout(() => codigoBarrasRef.current?.focus(), 0)
+        }}
         onSelect={handleSelecionarBusca}
       />
 

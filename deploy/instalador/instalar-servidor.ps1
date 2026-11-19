@@ -86,6 +86,17 @@ if ($servicoAntigo -and $servicoAntigo.Status -eq "Running") {
     Start-Sleep -Seconds 3
 }
 
+# Se este servidor tambem imprime, o agente de impressao roda a partir de
+# $Destino\print-agent e o Windows trava o .exe dele: sem parar o servico a
+# copia logo abaixo falha. Ele e religado assim que a copia termina.
+$agente = Get-Service -Name "FarmaciaEliseuPrintAgent" -ErrorAction SilentlyContinue
+$agenteEstavaRodando = $agente -and $agente.Status -eq "Running"
+if ($agenteEstavaRodando) {
+    Passo "Parando o agente de impressao para poder substituir..."
+    Stop-Service -Name "FarmaciaEliseuPrintAgent" -Force
+    Start-Sleep -Seconds 2
+}
+
 # Guarda a configuracao existente (senha do banco) para nao perder numa
 # atualizacao. Mas so reaproveita se ela for VALIDA - senao uma instalacao
 # que falhou antes ficaria presa repetindo a mesma configuracao quebrada.
@@ -121,6 +132,11 @@ Copy-Item (Join-Path $origem "backend")     -Destination $Destino -Recurse -Forc
 Copy-Item (Join-Path $origem "print-agent") -Destination $Destino -Recurse -Force
 Copy-Item (Join-Path $origem "backup-database.ps1") -Destination $Destino -Force
 Bom "Programa copiado."
+
+if ($agenteEstavaRodando) {
+    Start-Service -Name "FarmaciaEliseuPrintAgent"
+    Bom "Agente de impressao religado."
+}
 
 # --- 4. Dados do banco ----------------------------------------------------
 Titulo "4/7  Configurando o acesso ao banco de dados"

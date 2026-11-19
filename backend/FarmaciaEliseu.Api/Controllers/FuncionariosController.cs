@@ -41,10 +41,13 @@ public class FuncionariosController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<FuncionarioDto>> Create(FuncionarioCreateDto dto)
     {
+        // Funcionário só existe para identificar quem fez a venda: o nome basta.
+        if (string.IsNullOrWhiteSpace(dto.Nome)) return BadRequest("Informe o nome do funcionário.");
+
         var now = DateTime.Now;
         var funcionario = new Funcionario
         {
-            Nome = dto.Nome,
+            Nome = dto.Nome.Trim(),
             CodigoAntigo = dto.CodigoAntigo,
             DataCadastro = now,
             DataUltimoRegistro = now,
@@ -60,10 +63,12 @@ public class FuncionariosController : ControllerBase
     [HttpPut("{id:int}")]
     public async Task<IActionResult> Update(int id, FuncionarioUpdateDto dto)
     {
+        if (string.IsNullOrWhiteSpace(dto.Nome)) return BadRequest("Informe o nome do funcionário.");
+
         var funcionario = await _context.Funcionarios.FirstOrDefaultAsync(f => f.FuncionariosId == id);
         if (funcionario is null) return NotFound();
 
-        funcionario.Nome = dto.Nome;
+        funcionario.Nome = dto.Nome.Trim();
         funcionario.CodigoAntigo = dto.CodigoAntigo;
         funcionario.DataUltimoRegistro = DateTime.Now;
 
